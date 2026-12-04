@@ -1,4 +1,4 @@
-const shell = 'copyquay-shell-v1';
+const shell = 'copyquay-shell-v2';
 const assets = [
   '/', '/style.css', '/app.js', '/i18n.js', '/manifest.webmanifest',
   '/icons/ui.svg', '/icons/mark.svg', '/icons/mark-192.png', '/icons/mark-512.png',

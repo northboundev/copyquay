@@ -23,6 +23,7 @@ let me;
 let pinned = false;
 let loaded = false;
 let lastHeroID;
+let heroContent;
 let stagedImage;
 let sending = false;
 let offline = false;
@@ -74,7 +75,7 @@ function notify(id, message) {
 }
 
 function report(error) {
-  notify('error', error.message || t.requestFailed);
+  notify(pasteDialog.open ? 'paste-error' : 'error', error.message || t.requestFailed);
 }
 
 async function api(path, options) {
@@ -131,6 +132,7 @@ function showHero(item, filtered) {
   hero.classList.toggle('has-clip', Boolean(item));
   if (!item) {
     lastHeroID = undefined;
+    heroContent = undefined;
     const message = element('p', 'empty');
     if (!loaded) message.textContent = offline ? t.unreachable : t.loading;
     else if (filtered || pinned) message.textContent = filtered ? t.noMatches : t.noPins;
@@ -138,19 +140,33 @@ function showHero(item, filtered) {
     hero.replaceChildren(message);
     return;
   }
-  const content = element('div', item.id === lastHeroID ? '' : 'arrive');
-  if (item.kind === 'image') {
-    const preview = element('img', 'hero-image');
-    preview.src = itemURL(item, '/blob');
-    preview.alt = describe(item);
-    content.append(preview);
-  } else {
-    content.append(element('p', 'hero-text', item.text));
+  if (item.id !== lastHeroID) {
+    heroContent = element('div', 'hero-content arrive');
+    if (item.kind === 'image') {
+      const preview = element('img', 'hero-image');
+      preview.src = itemURL(item, '/blob');
+      preview.alt = describe(item);
+      heroContent.append(preview);
+    } else {
+      heroContent.append(element('p', 'hero-text', item.text));
+    }
+    lastHeroID = item.id;
   }
-  lastHeroID = item.id;
+  const heading = element('div', 'hero-heading');
+  heading.append(meta(item, true));
   const actions = element('div', 'actions');
-  actions.append(copyButton(item, true), pinButton(item, true));
-  hero.replaceChildren(meta(item, true), content, element('p', 'delivery', delivery(item)), actions);
+  actions.append(copyButton(item, true));
+  if (narrow.matches) heading.append(pinButton(item, false));
+  else actions.append(pinButton(item, true));
+
+  // Keep the preview mounted when a delivery or pin update refreshes the card.
+  if (heroContent.parentNode === hero) {
+    hero.firstElementChild.replaceWith(heading);
+    heroContent.nextElementSibling.replaceWith(element('p', 'delivery', delivery(item)));
+    hero.lastElementChild.replaceWith(actions);
+  } else {
+    hero.replaceChildren(heading, heroContent, element('p', 'delivery', delivery(item)), actions);
+  }
 }
 
 function copyButton(item, prominent) {
@@ -378,6 +394,7 @@ function openPasteBox() {
   pasteInput.value = '';
   stagedImage = undefined;
   pasteImage.hidden = true;
+  byId('paste-error').textContent = '';
   pasteDialog.showModal();
 }
 
@@ -441,14 +458,14 @@ document.addEventListener('paste', event => {
     pasteInput.value = '';
     pasteImage.textContent = t.pastedImage;
     pasteImage.hidden = false;
-  } else if (!event.target.closest('input, textarea, [contenteditable]')) {
+  } else if (!event.target.closest?.('input, textarea, [contenteditable]')) {
     event.preventDefault();
     void sendClip(value);
   }
 });
 
 document.addEventListener('dragover', event => {
-  if (!event.dataTransfer?.types.some(type => ['Files', 'text/plain', 'text/uri-list'].includes(type))) return;
+  if (!Array.from(event.dataTransfer?.types || []).some(type => ['Files', 'text/plain', 'text/uri-list'].includes(type))) return;
   event.preventDefault();
   document.body.classList.add('dragging');
 });
@@ -458,9 +475,10 @@ document.addEventListener('dragleave', event => {
 document.addEventListener('drop', event => {
   document.body.classList.remove('dragging');
   const value = clipboardData(event.dataTransfer);
-  if (!value) return;
+  if (!value && !event.dataTransfer?.files.length) return;
   event.preventDefault();
-  void sendClip(value);
+  if (value) void sendClip(value);
+  else report(new Error(t.badInput));
 });
 
 const stream = new EventSource('/api/events');

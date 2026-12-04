@@ -56,7 +56,6 @@
         </button>
         <section id="results" data-label="clips">
           <ul id="history" class="history"></ul>
-          <p id="no-results" class="no-results" hidden></p>
         </section>
         <details id="device-sheet" class="device-sheet mobile">
           <summary><span data-word="tailnet"></span><span class="count" id="device-count"></span></summary>
@@ -72,6 +71,7 @@
       <p data-word="pasteHelp"></p>
       <textarea id="paste-input" rows="4" data-label="pasteTitle" autofocus></textarea>
       <p id="paste-image" hidden></p>
+      <p id="paste-error" class="notification" role="alert"></p>
       <div class="actions">
         <button id="paste-cancel" class="button secondary" type="button" data-word="cancel"></button>
         <button class="button primary" type="submit" data-word="sendNow"></button>
