@@ -155,6 +155,34 @@ func TestAgentSyncDoesNotEchoAppliedClip(t *testing.T) {
 	}
 }
 
+func TestLatestTextCanFollowFiftyImages(t *testing.T) {
+	now := time.Now()
+	want := sample("text", "synthetic history", "other", now)
+	items := make([]clip.Clip, 51)
+	for i := range items[:50] {
+		items[i] = clip.Clip{Kind: "image", CreatedAt: now.Add(time.Second)}
+	}
+	items[50] = want
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/clips" || r.URL.Query().Get("limit") != "2147483647" {
+			t.Errorf("unexpected list URL: %s", r.URL)
+			http.Error(w, "unexpected URL", http.StatusBadRequest)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(items)
+	}))
+	defer server.Close()
+	client, err := NewClient(server.URL, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.http = server.Client()
+	got, err := client.latestText(context.Background())
+	if err != nil || got.ID != want.ID {
+		t.Fatalf("latest text = %q, err = %v", got.ID, err)
+	}
+}
+
 func TestBackoffStopsAtThirtySeconds(t *testing.T) {
 	var delay time.Duration
 	for _, seconds := range []int{1, 2, 4, 8, 16, 30, 30} {

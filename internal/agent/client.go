@@ -43,7 +43,10 @@ func NewClient(rawURL string, allowHTTP bool) (*Client, error) {
 }
 
 func (c *Client) request(ctx context.Context, method, path string, body []byte) (*http.Response, error) {
-	target := c.base.JoinPath(path)
+	target, err := c.base.Parse(path)
+	if err != nil {
+		return nil, err
+	}
 	req, err := http.NewRequestWithContext(ctx, method, target.String(), bytes.NewReader(body))
 	if err != nil {
 		return nil, err
@@ -112,7 +115,7 @@ func (c *Client) me(ctx context.Context) (string, error) {
 func (c *Client) latestText(ctx context.Context) (clip.Clip, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	res, err := c.request(ctx, http.MethodGet, "/api/clips", nil)
+	res, err := c.request(ctx, http.MethodGet, "/api/clips?limit=2147483647", nil)
 	if err != nil {
 		return clip.Clip{}, err
 	}
@@ -166,12 +169,12 @@ func (c *Client) subscribe(ctx context.Context, updates chan<- update) (ready bo
 		select {
 		case updates <- update{node: node, clip: item}:
 			return true
-		case <-ctx.Done():
+		case <-streamCtx.Done():
 			return false
 		}
 	}
 	if !deliver(latest) {
-		return true, ctx.Err()
+		return true, streamCtx.Err()
 	}
 	scanner := bufio.NewScanner(stream.Body)
 	scanner.Buffer(make([]byte, 4096), 7<<20)
@@ -192,7 +195,7 @@ func (c *Client) subscribe(ctx context.Context, updates chan<- update) (ready bo
 					return true, err
 				}
 				if !deliver(item) {
-					return true, ctx.Err()
+					return true, streamCtx.Err()
 				}
 			}
 			event, data = "", ""
