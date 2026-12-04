@@ -1,0 +1,206 @@
+// Package hub serves the clipboard API and PWA to authenticated tailnet peers.
+package hub
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"log"
+	"net/http"
+	"slices"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/northboundev/copyquay/internal/clip"
+)
+
+type nodeActivity struct {
+	lastSeen time.Time
+	start    time.Time
+	posts    int
+}
+
+type Hub struct {
+	network   Network
+	store     *clip.Store
+	allow     []string
+	maxImage  int64
+	events    events
+	mutations sync.Mutex // publish mutations in store order
+	activity  sync.Mutex
+	seen      map[string]nodeActivity
+	handler   http.Handler
+}
+
+func New(network Network, store *clip.Store, allow []string, maxImage int64, shell http.Handler) *Hub {
+	h := &Hub{
+		network: network, store: store, allow: allow, maxImage: maxImage,
+		events: events{subscribers: make(map[chan event]struct{})},
+		seen:   make(map[string]nodeActivity),
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/me", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, identity(r))
+	})
+	mux.HandleFunc("GET /api/clips", h.list)
+	mux.HandleFunc("POST /api/clips", h.post)
+	mux.HandleFunc("GET /api/clips/{id}/blob", h.blob)
+	mux.HandleFunc("POST /api/clips/{id}/pin", h.pin)
+	mux.HandleFunc("DELETE /api/clips/{id}/pin", h.pin)
+	mux.HandleFunc("DELETE /api/clips/{id}", h.delete)
+	mux.HandleFunc("POST /api/clips/{id}/ack", h.ack)
+	mux.HandleFunc("GET /api/devices", h.devices)
+	mux.HandleFunc("GET /api/events", h.events.serve)
+	mux.HandleFunc("POST /share", h.share)
+	mux.Handle("GET /", shell)
+	h.handler = http.NewCrossOriginProtection().Handler(mux)
+	return h
+}
+
+type identityKey struct{}
+
+func identity(r *http.Request) Identity {
+	return r.Context().Value(identityKey{}).(Identity)
+}
+
+func allowed(id Identity, allow []string) bool {
+	for _, selector := range allow {
+		if selector == id.Node || selector == id.User || slices.Contains(id.Tags, selector) {
+			return true
+		}
+	}
+	return len(allow) == 0
+}
+
+func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	headers := w.Header()
+	headers.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' blob: data:; style-src 'self'; font-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'; object-src 'none'")
+	headers.Set("X-Content-Type-Options", "nosniff")
+	headers.Set("Referrer-Policy", "no-referrer")
+	headers.Set("Cache-Control", "no-store")
+	id, err := h.network.Identify(r.Context(), r.RemoteAddr)
+	if err != nil || id.Node == "" || !allowed(id, h.allow) {
+		fail(w, http.StatusForbidden, "This device cannot access Copyquay.")
+		return
+	}
+	first, permitted := h.noteRequest(id.Node, r.Method == http.MethodPost)
+	if first {
+		h.events.publish("devices", struct{}{})
+	}
+	if !permitted {
+		fail(w, http.StatusTooManyRequests, "Too many requests. Try again in a few seconds.")
+		return
+	}
+	h.handler.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), identityKey{}, id)))
+}
+
+func writeJSON(w http.ResponseWriter, status int, value any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(value)
+}
+
+func fail(w http.ResponseWriter, status int, message string) {
+	writeJSON(w, status, map[string]string{"error": message})
+}
+
+func (h *Hub) list(w http.ResponseWriter, r *http.Request) {
+	limit := 50
+	if value := r.URL.Query().Get("limit"); value != "" {
+		n, err := strconv.Atoi(value)
+		if err != nil || n <= 0 {
+			fail(w, http.StatusBadRequest, "Limit must be a positive integer.")
+			return
+		}
+		limit = n
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if _, err := io.WriteString(w, "["); err != nil {
+		return
+	}
+	encoder := json.NewEncoder(w)
+	for i, item := range h.store.List(limit) {
+		if i != 0 {
+			if _, err := io.WriteString(w, ","); err != nil {
+				return
+			}
+		}
+		if err := encoder.Encode(item); err != nil {
+			return
+		}
+	}
+	_, _ = io.WriteString(w, "]")
+}
+
+func (h *Hub) publishDeletes(ids []string) {
+	for _, id := range ids {
+		h.events.publish("delete", map[string]string{"id": id})
+	}
+}
+
+func (h *Hub) add(r *http.Request, kind, mime string, data []byte) clip.Clip {
+	h.mutations.Lock()
+	defer h.mutations.Unlock()
+	c, changed, removed := h.store.Add(kind, mime, data, identity(r).Source)
+	h.publishDeletes(removed)
+	if changed {
+		log.Printf("clip id=%s kind=%s size=%d node=%q", c.ID, c.Kind, c.Size, c.Source.Node)
+		h.events.publish("clip", c)
+	}
+	return c
+}
+
+func (h *Hub) blob(w http.ResponseWriter, r *http.Request) {
+	data, mime, ok := h.store.Blob(r.PathValue("id"))
+	if !ok {
+		fail(w, http.StatusNotFound, "That image is no longer available.")
+		return
+	}
+	w.Header().Set("Content-Type", mime)
+	_, _ = w.Write(data)
+}
+
+func (h *Hub) pin(w http.ResponseWriter, r *http.Request) {
+	h.mutations.Lock()
+	c, ok, removed := h.store.Pin(r.PathValue("id"), r.Method == http.MethodPost)
+	if ok {
+		h.events.publish("pin", c)
+		h.publishDeletes(removed)
+	}
+	h.mutations.Unlock()
+	if !ok {
+		fail(w, http.StatusNotFound, "That clip is no longer available.")
+		return
+	}
+	writeJSON(w, http.StatusOK, c)
+}
+
+func (h *Hub) delete(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	h.mutations.Lock()
+	ok := h.store.Delete(id)
+	if ok {
+		h.publishDeletes([]string{id})
+	}
+	h.mutations.Unlock()
+	if !ok {
+		fail(w, http.StatusNotFound, "That clip is no longer available.")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *Hub) ack(w http.ResponseWriter, r *http.Request) {
+	h.mutations.Lock()
+	c, ok, changed := h.store.Ack(r.PathValue("id"), identity(r).Node)
+	if changed {
+		h.events.publish("clip", c)
+	}
+	h.mutations.Unlock()
+	if !ok {
+		fail(w, http.StatusNotFound, "That clip is no longer available.")
+		return
+	}
+	writeJSON(w, http.StatusOK, c)
+}

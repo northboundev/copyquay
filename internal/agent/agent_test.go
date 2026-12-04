@@ -1,0 +1,166 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/northboundev/copyquay/internal/clip"
+)
+
+type fakeClipboard struct {
+	mu   sync.Mutex
+	text string
+}
+
+func (f *fakeClipboard) Read() (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.text, nil
+}
+
+func (f *fakeClipboard) Write(text string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.text = text
+	return nil
+}
+
+func sample(id, text, node string, createdAt time.Time) clip.Clip {
+	return clip.Clip{
+		ID: id, Kind: "text", Text: text, SHA256: clip.Hash([]byte(text)),
+		Source: clip.Source{Node: node}, CreatedAt: createdAt, Delivered: []string{},
+	}
+}
+
+func TestAgentDoesNotOverwriteNewerLocalClipboard(t *testing.T) {
+	cb := &fakeClipboard{text: "initial"}
+	state := syncState{clipboard: cb, send: true}
+	now := time.Now()
+	if err := state.observe(now); err != nil {
+		t.Fatal(err)
+	}
+	_ = cb.Write("latest local")
+	u := update{node: "local", clip: sample("1", "stale remote", "other", now)}
+	applied, err := state.apply(u, now.Add(time.Second))
+	if err != nil || applied {
+		t.Fatal("stale clip should not apply, even before the next poll")
+	}
+	if current, _ := cb.Read(); current != "latest local" || state.pending != current {
+		t.Fatal("local change was lost")
+	}
+	u.clip = sample("2", "latest remote", "other", now.Add(2*time.Second))
+	applied, err = state.apply(u, now.Add(3*time.Second))
+	if err != nil || !applied {
+		t.Fatal("newer remote clip was not applied")
+	}
+	if current, _ := cb.Read(); current != "latest remote" || state.pending != "" {
+		t.Fatal("remote clip did not replace the stale queue")
+	}
+}
+
+func TestAgentSyncDoesNotEchoAppliedClip(t *testing.T) {
+	cb := &fakeClipboard{text: "initial"}
+	stream := make(chan clip.Clip, 2)
+	ready := make(chan struct{})
+	acks := make(chan string, 2)
+	sends := make(chan string, 2)
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/me", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(clip.Source{Node: "local"})
+	})
+	mux.HandleFunc("GET /api/clips", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprint(w, "[]")
+	})
+	mux.HandleFunc("GET /api/events", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprint(w, ": connected\n\n")
+		w.(http.Flusher).Flush()
+		close(ready)
+		for {
+			select {
+			case c := <-stream:
+				data, _ := json.Marshal(c)
+				_, _ = fmt.Fprintf(w, "event: clip\ndata: %s\n\n", data)
+				w.(http.Flusher).Flush()
+			case <-r.Context().Done():
+				return
+			}
+		}
+	})
+	mux.HandleFunc("POST /api/clips", func(w http.ResponseWriter, r *http.Request) {
+		var sent clip.Clip
+		_ = json.NewDecoder(r.Body).Decode(&sent)
+		sends <- sent.Text
+		w.WriteHeader(201)
+	})
+	mux.HandleFunc("POST /api/clips/{id}/ack", func(w http.ResponseWriter, r *http.Request) {
+		acks <- r.PathValue("id")
+		w.WriteHeader(204)
+	})
+	server := httptest.NewTLSServer(mux)
+	defer server.Close()
+	client, err := NewClient(server.URL, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.http = server.Client()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- Run(ctx, client, cb, true, true) }()
+	select {
+	case <-ready:
+	case <-ctx.Done():
+		t.Fatal("agent never subscribed")
+	}
+
+	remote := sample("remote", "received synthetic text", "other", time.Now())
+	stream <- remote
+	select {
+	case id := <-acks:
+		if text, _ := cb.Read(); id != remote.ID || text != remote.Text {
+			t.Fatalf("incorrect applied clip: %q, %q", id, text)
+		}
+	case <-ctx.Done():
+		t.Fatal("agent did not acknowledge the received clip")
+	}
+	stream <- remote // the hub broadcasts a delivery update with the same timestamp
+	select {
+	case text := <-sends:
+		t.Fatalf("agent echoed remote clip: %q", text)
+	case id := <-acks:
+		t.Fatalf("agent acknowledged duplicate event: %q", id)
+	case <-time.After(750 * time.Millisecond):
+	}
+
+	_ = cb.Write("new local text")
+	select {
+	case text := <-sends:
+		if text != "new local text" {
+			t.Fatalf("agent sent %q", text)
+		}
+	case <-ctx.Done():
+		t.Fatal("agent did not send the local clipboard")
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBackoffStopsAtThirtySeconds(t *testing.T) {
+	var delay time.Duration
+	for _, seconds := range []int{1, 2, 4, 8, 16, 30, 30} {
+		delay = nextDelay(delay)
+		if delay != time.Duration(seconds)*time.Second {
+			t.Fatalf("got %s, expected %ds", delay, seconds)
+		}
+	}
+}
