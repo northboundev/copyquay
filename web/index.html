@@ -65,7 +65,7 @@
           </button>
         </div>
 
-        <section id="hero" class="hero" data-label="latest" aria-live="polite" aria-busy="true"></section>
+        <section id="hero" class="hero" data-label="latest" tabindex="-1" aria-busy="true"></section>
 
         <div class="list-head">
           <div class="segmented" role="group" data-label="clips">
@@ -128,6 +128,7 @@
     </form>
   </dialog>
 
+  <p id="announce" class="sr-only" role="status"></p>
   <div class="toasts">
     <p id="error" class="toast error" role="alert"></p>
     <p id="toast" class="toast" role="status"></p>

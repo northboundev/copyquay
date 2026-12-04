@@ -87,6 +87,12 @@ function notify(id, message) {
   messageTimers.set(id, setTimeout(() => { target.textContent = ''; }, 4000));
 }
 
+function announce(message) {
+  const region = byId('announce');
+  region.textContent = '';
+  setTimeout(() => { region.textContent = message; }, 50);
+}
+
 function report(error) {
   const message = error.message || t.requestFailed;
   if (pasteDialog.open) byId('paste-error').textContent = message;
@@ -118,8 +124,17 @@ function formatSize(bytes) {
     : bytes >= 1024 ? number.format(bytes / 1024) + ' KiB' : number.format(bytes) + ' B';
 }
 
+function linkURL(item) {
+  if (item.kind !== 'text' || !/^https?:\/\/\S+$/i.test(item.text.trim())) return undefined;
+  try {
+    return new URL(item.text.trim());
+  } catch {
+    return undefined;
+  }
+}
+
 function isLink(item) {
-  return item.kind === 'text' && /^https?:\/\/\S+$/i.test(item.text.trim());
+  return Boolean(linkURL(item));
 }
 
 function describe(item) {
@@ -175,9 +190,9 @@ function heroContent(item) {
     preview.alt = describe(item);
     body.append(preview);
   } else if (isLink(item)) {
-    const url = new URL(item.text.trim());
+    const url = linkURL(item);
     const text = element('p', 'hero-text is-link');
-    const rest = item.text.trim().slice(url.protocol.length + 2 + url.host.length);
+    const rest = url.pathname === '/' && !url.search && !url.hash ? '' : url.pathname + url.search + url.hash;
     text.append(element('span', '', url.host), element('span', 'path', rest));
     body.append(text);
   } else {
@@ -204,9 +219,10 @@ function showHero(item, query) {
 
   const source = element('div', 'hero-source');
   source.append(icon(deviceIcon(item.source.os)), element('span', 'name', isMine(item) ? t.you : item.source.node), timeLabel(item));
+  source.append(button('more', t.more, 'icon-button more', { control: item.id + ':more', onClick: () => openClipSheet(item) }));
 
   const foot = element('div', 'hero-foot');
-  const copyButton = button('copy', t.copy, 'button primary', { text: true, control: item.id + ':hero-copy', onClick: el => copy(item, el) });
+  const copyButton = button('copy', t.copy, 'button primary', { text: true, control: item.id + ':copy', onClick: el => copy(item, el) });
   showCopied(copyButton, justCopied(item), t.copy);
   foot.append(copyButton);
   if (isLink(item)) {
@@ -214,11 +230,12 @@ function showHero(item, query) {
     open.href = item.text.trim();
     open.target = '_blank';
     open.rel = 'noopener noreferrer';
+    open.dataset.control = item.id + ':open';
     open.append(icon('open'), element('span', '', t.open));
     foot.append(open);
   }
   foot.append(button('pin', item.pinned ? t.unpin : t.pin, 'button secondary', {
-    text: true, control: item.id + ':hero-pin', onClick: el => mutate(item, '/pin', item.pinned ? 'DELETE' : 'POST', el),
+    text: true, control: item.id + ':pin', onClick: el => mutate(item, '/pin', item.pinned ? 'DELETE' : 'POST', el),
   }));
   const status = deliveryStatus(item);
   if (status) {
@@ -227,7 +244,13 @@ function showHero(item, query) {
     line.append(status);
     foot.append(line);
   }
-  hero.replaceChildren(source, heroBody, foot);
+  // Keep the preview mounted so refreshes do not replay its entrance.
+  if (heroBody.parentNode === hero) {
+    hero.querySelector('.hero-source').replaceWith(source);
+    hero.querySelector('.hero-foot').replaceWith(foot);
+  } else {
+    hero.replaceChildren(source, heroBody, foot);
+  }
 }
 
 function showCopied(el, done, label) {
@@ -303,7 +326,8 @@ function render() {
   history.replaceChildren(...items.slice(1).map(row));
   if (focus) {
     const control = document.querySelector('[data-control="' + CSS.escape(focus) + '"]');
-    if (control) control.focus({ preventScroll: true });
+    // If the focused control is gone (deleted clip), keep keyboard users near it.
+    (control || (narrow.matches ? hero : search)).focus({ preventScroll: true });
   }
 }
 
@@ -412,6 +436,7 @@ async function copy(item, control) {
   control.disabled = false;
   copied = { id: item.id, until: Date.now() + COPIED_FOR };
   navigator.vibrate?.(10);
+  announce(t.copied);
   render();
   setTimeout(() => { if (Date.now() >= copied.until) render(); }, COPIED_FOR + 20);
   try {
@@ -565,7 +590,10 @@ dark.addEventListener('change', updateTheme);
 
 /* Events */
 
-narrow.addEventListener('change', render);
+narrow.addEventListener('change', () => {
+  if (search.value) main.classList.add('searching');
+  render();
+});
 search.addEventListener('input', render);
 search.addEventListener('keydown', event => {
   if (event.key === 'Escape') {
@@ -602,8 +630,15 @@ byId('devices-button').addEventListener('click', () => {
 });
 for (const dialog of [devicesSheet, clipSheet, pasteDialog]) {
   // A tap on the dimmed backdrop closes the sheet.
+  let downOutside = false;
+  const outside = event => {
+    const box = dialog.getBoundingClientRect();
+    return event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom;
+  };
+  dialog.addEventListener('pointerdown', event => { downOutside = event.target === dialog && outside(event); });
   dialog.addEventListener('click', event => {
-    if (event.target === dialog) dialog.close();
+    if (downOutside && event.target === dialog && outside(event)) dialog.close();
+    downOutside = false;
   });
 }
 for (const el of all('[data-close]')) el.addEventListener('click', () => el.closest('dialog').close());
