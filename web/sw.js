@@ -1,7 +1,7 @@
-const shell = 'copyquay-shell-v2';
+const shell = 'copyquay-shell-v3';
 const assets = [
   '/', '/style.css', '/app.js', '/i18n.js', '/manifest.webmanifest',
-  '/icons/ui.svg', '/icons/mark.svg', '/icons/mark-192.png', '/icons/mark-512.png',
+  '/icons/ui.svg', '/icons/mark.svg', '/icons/icon-180.png', '/icons/icon-192.png', '/icons/icon-512.png',
   '/fonts/Geist-Variable.woff2', '/fonts/GeistMono-Variable.woff2',
 ];
 const allow = new Set(assets);

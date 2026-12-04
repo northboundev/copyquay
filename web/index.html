@@ -2,85 +2,135 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#141415">
   <meta name="color-scheme" content="dark light">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Copyquay">
   <title>Copyquay</title>
   <link rel="icon" href="/icons/mark.svg" type="image/svg+xml">
-  <link rel="apple-touch-icon" href="/icons/mark-192.png">
+  <link rel="apple-touch-icon" href="/icons/icon-180.png">
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="stylesheet" href="/style.css">
   <script type="module" src="/app.js"></script>
 </head>
 <body>
-  <div class="window">
-    <header class="top">
-      <span class="brand mobile"><img src="/icons/mark.svg" alt="" width="24" height="24">Copyquay</span>
-      <span class="connection"><span id="current-device"></span><span id="online-count" class="online-count"></span></span>
-      <button id="theme" class="icon-button" type="button"></button>
-    </header>
-    <div id="offline" class="offline" role="status" hidden data-word="offline"></div>
-    <div class="workspace">
-      <aside class="sidebar">
-        <span class="brand desktop"><img src="/icons/mark.svg" alt="" width="24" height="24">Copyquay</span>
-        <nav class="tabs" data-label="clips">
-          <button type="button" class="tab" id="history-tab" aria-pressed="true">
-            <svg class="icon" aria-hidden="true"><use href="/icons/ui.svg#clock"/></svg>
-            <span data-word="history"></span><span class="count" id="history-count"></span>
-          </button>
-          <button type="button" class="tab" id="pinned-tab" aria-pressed="false">
-            <svg class="icon" aria-hidden="true"><use href="/icons/ui.svg#pin"/></svg>
-            <span data-word="pinned"></span><span class="count" id="pin-count"></span>
-          </button>
-        </nav>
-        <div class="devices-wide desktop">
-          <h2 data-word="tailnet"></h2>
-          <ul id="devices-wide" class="devices"></ul>
-        </div>
-      </aside>
+  <div class="app">
+    <aside class="sidebar">
+      <span class="brand"><img src="/icons/mark.svg" alt="" width="20" height="20">Copyquay</span>
+      <nav class="nav" data-label="clips">
+        <button type="button" class="nav-item" data-view="all" aria-pressed="true">
+          <svg class="icon" aria-hidden="true"><use href="/icons/ui.svg#clock"/></svg>
+          <span data-word="history"></span><span class="count" data-count="all"></span>
+        </button>
+        <button type="button" class="nav-item" data-view="pinned" aria-pressed="false">
+          <svg class="icon" aria-hidden="true"><use href="/icons/ui.svg#pin"/></svg>
+          <span data-word="pinned"></span><span class="count" data-count="pinned"></span>
+        </button>
+      </nav>
+      <section class="side-devices">
+        <h2 data-word="devices"></h2>
+        <ul class="devices" data-devices></ul>
+      </section>
+      <button type="button" class="nav-item theme-toggle" data-theme-toggle>
+        <svg class="icon" aria-hidden="true"><use href="/icons/ui.svg#sun"/></svg>
+        <span data-theme-label></span>
+      </button>
+    </aside>
+
+    <div class="content">
+      <header class="top">
+        <span class="brand"><img src="/icons/mark.svg" alt="" width="24" height="24">Copyquay</span>
+        <button type="button" id="devices-button" class="status-button" aria-haspopup="dialog">
+          <span class="dot" id="status-dot"></span><span id="status-text"></span>
+        </button>
+      </header>
+      <p id="offline" class="offline" role="status" hidden>
+        <svg class="icon" aria-hidden="true"><use href="/icons/ui.svg#offline"/></svg>
+        <span data-word="offline"></span>
+      </p>
 
       <main>
         <div class="toolbar">
+          <h1 id="view-title" data-word="history"></h1>
           <label class="search">
             <svg class="icon" aria-hidden="true"><use href="/icons/ui.svg#search"/></svg>
-            <input id="search" type="search" data-label="search" data-placeholder="search" autocomplete="off">
+            <input id="search" type="search" data-label="search" data-placeholder="search" autocomplete="off" enterkeyhint="search">
             <kbd id="shortcut" aria-hidden="true"></kbd>
           </label>
+          <button id="send-wide" class="button secondary" type="button" data-send>
+            <svg class="icon" aria-hidden="true"><use href="/icons/ui.svg#upload"/></svg>
+            <span data-word="send"></span>
+          </button>
         </div>
-        <section id="hero" class="hero" data-label="latest" aria-busy="true">
-          <p class="empty" data-word="loading"></p>
-        </section>
-        <button id="send" class="button send" type="button">
-          <svg class="icon" aria-hidden="true"><use href="/icons/ui.svg#send"/></svg>
+
+        <section id="hero" class="hero" data-label="latest" aria-live="polite" aria-busy="true"></section>
+
+        <div class="list-head">
+          <div class="segmented" role="group" data-label="clips">
+            <button type="button" data-view="all" aria-pressed="true"><span data-word="all"></span> <span class="count" data-count="all"></span></button>
+            <button type="button" data-view="pinned" aria-pressed="false"><span data-word="pinned"></span> <span class="count" data-count="pinned"></span></button>
+          </div>
+          <button type="button" id="search-toggle" class="icon-button" aria-expanded="false" aria-controls="search">
+            <svg class="icon" aria-hidden="true"><use href="/icons/ui.svg#search"/></svg>
+          </button>
+        </div>
+        <ul id="history" class="history" data-label="clips"></ul>
+      </main>
+
+      <div class="dock">
+        <button id="send-dock" class="button secondary" type="button" data-send>
+          <svg class="icon" aria-hidden="true"><use href="/icons/ui.svg#upload"/></svg>
           <span data-word="send"></span>
         </button>
-        <section id="results" data-label="clips">
-          <ul id="history" class="history"></ul>
-        </section>
-        <details id="device-sheet" class="device-sheet mobile">
-          <summary><span data-word="tailnet"></span><span class="count" id="device-count"></span></summary>
-          <ul id="devices-narrow" class="devices"></ul>
-        </details>
-      </main>
+        <button id="copy-dock" class="button primary" type="button" disabled>
+          <svg class="icon" aria-hidden="true"><use href="/icons/ui.svg#copy"/></svg>
+          <span data-word="copyLatest"></span>
+        </button>
+      </div>
     </div>
   </div>
 
-  <dialog id="paste-dialog" aria-labelledby="paste-title">
+  <dialog id="devices-sheet" class="sheet" tabindex="-1" aria-labelledby="devices-title">
+    <div class="sheet-head">
+      <h2 id="devices-title" data-word="devices"></h2>
+      <button type="button" class="icon-button" data-close data-label="close">
+        <svg class="icon" aria-hidden="true"><use href="/icons/ui.svg#close"/></svg>
+      </button>
+    </div>
+    <ul class="devices" data-devices></ul>
+    <p class="sheet-note" data-word="devicesNote"></p>
+    <button type="button" class="sheet-row" data-theme-toggle>
+      <svg class="icon" aria-hidden="true"><use href="/icons/ui.svg#sun"/></svg>
+      <span data-theme-label></span>
+    </button>
+  </dialog>
+
+  <dialog id="clip-sheet" class="sheet" tabindex="-1" aria-labelledby="clip-sheet-title">
+    <p id="clip-sheet-title" class="sheet-preview"></p>
+    <div id="clip-sheet-actions" class="sheet-actions"></div>
+  </dialog>
+
+  <dialog id="paste-dialog" class="sheet" aria-labelledby="paste-title">
     <form id="paste-form">
-      <h2 id="paste-title" data-word="pasteTitle"></h2>
-      <p data-word="pasteHelp"></p>
-      <textarea id="paste-input" rows="4" data-label="pasteTitle" autofocus></textarea>
-      <p id="paste-image" hidden></p>
-      <p id="paste-error" class="notification" role="alert"></p>
-      <div class="actions">
-        <button id="paste-cancel" class="button secondary" type="button" data-word="cancel"></button>
-        <button class="button primary" type="submit" data-word="sendNow"></button>
+      <div class="sheet-head">
+        <h2 id="paste-title" data-word="pasteTitle"></h2>
+        <button id="paste-cancel" type="button" class="icon-button" data-label="cancel">
+          <svg class="icon" aria-hidden="true"><use href="/icons/ui.svg#close"/></svg>
+        </button>
       </div>
+      <p class="sheet-note" data-word="pasteHelp"></p>
+      <textarea id="paste-input" rows="4" data-label="pasteTitle" data-placeholder="pastePlaceholder"></textarea>
+      <p id="paste-image" class="sheet-note" hidden></p>
+      <p id="paste-error" class="field-error" role="alert"></p>
+      <button class="button primary wide" type="submit" data-word="sendNow"></button>
     </form>
   </dialog>
-  <div class="notifications">
-    <p id="error" class="notification" role="alert"></p>
-    <p id="toast" class="notification" role="status"></p>
+
+  <div class="toasts">
+    <p id="error" class="toast error" role="alert"></p>
+    <p id="toast" class="toast" role="status"></p>
   </div>
   <noscript>Copyquay needs JavaScript to sync the clipboard.</noscript>
 </body>
