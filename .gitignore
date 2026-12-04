@@ -1,0 +1,8 @@
+/copyquay
+/copyquay.exe
+/copyquay-dev
+/copyquay-dev.exe
+/bin/
+/dist/
+/coverage.out
+/.env
