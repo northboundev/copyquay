@@ -123,8 +123,10 @@ function itemURL(item, suffix = '') {
 }
 
 function delivery(item) {
-  if (me && item.delivered.includes(me.node)) return t.ready;
-  return item.delivered.length ? t.delivered(item.delivered.length) : t.sent;
+  const mine = me && item.source && item.source.node === me.node;
+  if (!mine) return me && item.delivered.includes(me.node) ? t.ready : t.incoming;
+  const others = item.delivered.filter(node => node !== me.node).length;
+  return others ? t.delivered(others) : t.sent;
 }
 
 function showHero(item, filtered) {

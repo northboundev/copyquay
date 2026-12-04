@@ -179,7 +179,10 @@ body.dragging .send { border-color: var(--accent); color: var(--accent); }
   .row > .icon, .row-actions { grid-row: 1 / span 2; }
   .row-actions { grid-column: 3; }
   .device-sheet { flex-direction: column; margin-top: 12px; padding: 0 12px; border: 1px solid var(--line); border-radius: 8px; }
-  .device-sheet summary { cursor: pointer; min-height: 44px; padding-block: 12px; }
+  .device-sheet summary { cursor: pointer; min-height: 44px; padding-block: 12px; display: flex; align-items: center; list-style: none; }
+  .device-sheet summary::-webkit-details-marker { display: none; }
+  .device-sheet summary::after { content: ""; width: 8px; height: 8px; margin-inline-start: auto; border-right: 1.5px solid var(--muted); border-bottom: 1.5px solid var(--muted); transform: rotate(45deg) translateY(-2px); transition: transform 160ms cubic-bezier(0.22,1,0.36,1); }
+  .device-sheet[open] summary::after { transform: rotate(225deg) translateY(-2px); }
   .device-sheet summary .count { margin-inline-start: 8px; }
   .device-sheet[open] .devices { padding-bottom: 8px; }
 }
