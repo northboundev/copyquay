@@ -43,7 +43,8 @@ func parseServe(args []string) (serveFlags, devOptions, error) {
 	flags.DurationVar(&options.ttl, "ttl", 24*time.Hour, "How long to keep unpinned clips")
 	flags.Int64Var(&options.maxImage, "max-image", 10<<20, "Maximum image size in bytes")
 	flags.Func("allow", "Allow a node name, tag, or user login (repeatable)", func(value string) error {
-		if strings.TrimSpace(value) == "" {
+		value = strings.TrimSpace(value)
+		if value == "" {
 			return errors.New("empty allowlist selector")
 		}
 		options.allow = append(options.allow, value)
@@ -89,7 +90,8 @@ func runServe(ctx context.Context, args []string) error {
 		}
 		return fmt.Errorf("start Tailscale node: %w", err)
 	}
-	if status.Self == nil || status.Self.DNSName == "" {
+	if status.Self == nil || status.Self.DNSName == "" ||
+		status.CurrentTailnet == nil || status.CurrentTailnet.MagicDNSSuffix == "" {
 		return errors.New("enable MagicDNS and HTTPS certificates in the tailnet settings")
 	}
 	client, err := node.LocalClient()
@@ -101,7 +103,8 @@ func runServe(ctx context.Context, args []string) error {
 		return fmt.Errorf("start tailnet HTTPS listener (enable MagicDNS and HTTPS certificates): %w", err)
 	}
 	log.Print("Copyquay is ready at https://" + strings.TrimSuffix(status.Self.DNSName, "."))
-	return serveHTTP(ctx, listener, options, hub.Tailnet{Client: client}, nil)
+	network := hub.Tailnet{Client: client, MagicSuffix: status.CurrentTailnet.MagicDNSSuffix}
+	return serveHTTP(ctx, listener, options, network, nil)
 }
 
 func serveHTTP(ctx context.Context, listener net.Listener, options serveFlags, network hub.Network, wrap func(http.Handler) http.Handler) error {

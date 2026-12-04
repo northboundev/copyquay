@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/northboundev/copyquay/internal/clip"
+	"tailscale.com/client/local"
 )
 
 type fakeNetwork struct {
@@ -81,12 +82,60 @@ func TestIdentityAndAllowlist(t *testing.T) {
 		}
 	}
 	noIdentity := newHub(fakeNetwork{err: errors.New("whois failed")}, nil, 4096)
-	for _, path := range []string{"/", "/api/me", "/api/events"} {
-		w := httptest.NewRecorder()
-		r := httptest.NewRequest("GET", path, nil)
-		r.Header.Set("X-Dev-Node", "alpha")
-		noIdentity.ServeHTTP(w, r)
-		expectStatus(t, w, 403)
+	denied := newHub(fakeNetwork{id: alpha}, []string{"beta"}, 4096)
+	for _, h := range []*Hub{noIdentity, denied} {
+		for _, route := range [][2]string{
+			{"GET", "/"}, {"GET", "/style.css"}, {"GET", "/sw.js"}, {"GET", "/manifest.webmanifest"},
+			{"GET", "/api/me"}, {"GET", "/api/devices"}, {"GET", "/api/events"}, {"GET", "/api/clips"},
+			{"POST", "/api/clips"}, {"GET", "/api/clips/id/blob"}, {"POST", "/api/clips/id/ack"},
+			{"POST", "/api/clips/id/pin"}, {"DELETE", "/api/clips/id/pin"}, {"DELETE", "/api/clips/id"},
+			{"POST", "/share"},
+		} {
+			w := httptest.NewRecorder()
+			r := httptest.NewRequest(route[0], route[1], nil)
+			r.Header.Set("X-Dev-Node", "alpha")
+			h.ServeHTTP(w, r)
+			expectStatus(t, w, 403)
+		}
+	}
+	if allowed(Identity{User: "tag:test"}, []string{"tag:test"}) {
+		t.Fatal("a tag selector must match a node tag")
+	}
+}
+
+type localTransport func(*http.Request) (*http.Response, error)
+
+func (f localTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestTailnetIdentity(t *testing.T) {
+	for _, test := range []struct {
+		name, node, hostinfo string
+		want                 int
+	}{
+		{"member", "alpha.tail.example.ts.net.", `,"Hostinfo":{"OS":"linux"}`, 200},
+		{"member without Hostinfo", "alpha.tail.example.ts.net.", "", 200},
+		{"same short name outside tailnet", "alpha.other.ts.net.", "", 403},
+		{"share recipient", "alpha.tail.example.ts.net.", `,"Hostinfo":{"ShareeNode":true}`, 403},
+		{"missing DNS identity", "", `,"Hostinfo":{"Hostname":"alpha"}`, 403},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			client := &local.Client{OmitAuth: true, Transport: localTransport(func(r *http.Request) (*http.Response, error) {
+				if r.URL.Path != "/localapi/v0/whois" || r.URL.Query().Get("addr") != "100.64.1.2:1234" {
+					t.Fatalf("unexpected WhoIs URL: %s", r.URL)
+				}
+				body := `{"Node":{"Name":"` + test.node + `","Tags":["tag:test"]` + test.hostinfo +
+					`},"UserProfile":{"LoginName":"u@example.test"}}`
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+			})}
+			h := New(Tailnet{Client: client, MagicSuffix: "tail.example.ts.net"}, clip.NewStore(50, time.Hour),
+				[]string{"alpha"}, 4096, http.NotFoundHandler())
+			r := httptest.NewRequest("GET", "/api/me", nil)
+			r.RemoteAddr = "100.64.1.2:1234"
+			r.Header.Set("X-Forwarded-For", "100.64.9.9")
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			expectStatus(t, w, test.want)
+		})
 	}
 }
 

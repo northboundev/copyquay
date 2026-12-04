@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -51,7 +52,7 @@ func New(network Network, store *clip.Store, allow []string, maxImage int64, she
 	mux.HandleFunc("DELETE /api/clips/{id}", h.delete)
 	mux.HandleFunc("POST /api/clips/{id}/ack", h.ack)
 	mux.HandleFunc("GET /api/devices", h.devices)
-	mux.HandleFunc("GET /api/events", h.events.serve)
+	mux.HandleFunc("GET /api/events", h.streamEvents)
 	mux.HandleFunc("POST /share", h.share)
 	mux.Handle("GET /", shell)
 	h.handler = http.NewCrossOriginProtection().Handler(mux)
@@ -66,7 +67,13 @@ func identity(r *http.Request) Identity {
 
 func allowed(id Identity, allow []string) bool {
 	for _, selector := range allow {
-		if selector == id.Node || selector == id.User || slices.Contains(id.Tags, selector) {
+		if strings.HasPrefix(selector, "tag:") {
+			if slices.Contains(id.Tags, selector) {
+				return true
+			}
+			continue
+		}
+		if selector == id.Node || selector == id.User {
 			return true
 		}
 	}

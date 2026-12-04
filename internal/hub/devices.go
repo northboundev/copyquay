@@ -3,6 +3,7 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"slices"
@@ -35,7 +36,8 @@ type Network interface {
 }
 
 type Tailnet struct {
-	Client *local.Client
+	Client      *local.Client
+	MagicSuffix string
 }
 
 func (t Tailnet) Identify(ctx context.Context, address string) (Identity, error) {
@@ -43,8 +45,18 @@ func (t Tailnet) Identify(ctx context.Context, address string) (Identity, error)
 	if err != nil {
 		return Identity{}, err
 	}
-	source := clip.Source{Node: nodeName(who.Node.Name, who.Node.Hostinfo.Hostname()), OS: who.Node.Hostinfo.OS()}
-	id := Identity{Source: source, Tags: who.Node.Tags}
+	if who == nil || who.Node == nil {
+		return Identity{}, errors.New("WhoIs did not return a node")
+	}
+	node := who.Node
+	name := t.nodeName(node.Name)
+	if name == "" || (node.Hostinfo.Valid() && node.Hostinfo.ShareeNode()) {
+		return Identity{}, errors.New("node is outside this tailnet")
+	}
+	id := Identity{Source: clip.Source{Node: name}, Tags: node.Tags}
+	if node.Hostinfo.Valid() {
+		id.OS = node.Hostinfo.OS()
+	}
 	if who.UserProfile != nil {
 		id.User = who.UserProfile.LoginName
 	}
@@ -58,7 +70,11 @@ func (t Tailnet) Devices(ctx context.Context) ([]Device, error) {
 	}
 	result := make([]Device, 0, len(status.Peer)+1)
 	add := func(peer *ipnstate.PeerStatus) {
-		device := Device{Name: nodeName(peer.DNSName, peer.HostName), OS: peer.OS, Online: peer.Online}
+		name := t.nodeName(peer.DNSName)
+		if name == "" {
+			return
+		}
+		device := Device{Name: name, OS: peer.OS, Online: peer.Online}
 		if !peer.LastSeen.IsZero() {
 			device.LastSeen = &peer.LastSeen
 		}
@@ -73,12 +89,14 @@ func (t Tailnet) Devices(ctx context.Context) ([]Device, error) {
 	return result, nil
 }
 
-func nodeName(dnsName, fallback string) string {
-	name, _, _ := strings.Cut(dnsName, ".")
-	if name != "" {
-		return name
+// Only use a short name once the control plane's DNS name identifies a
+// member of this tailnet. Shared nodes can have the same short name.
+func (t Tailnet) nodeName(dnsName string) string {
+	name, suffix, ok := strings.Cut(strings.TrimSuffix(dnsName, "."), ".")
+	if !ok || suffix == "" || !strings.EqualFold(suffix, strings.TrimSuffix(t.MagicSuffix, ".")) {
+		return ""
 	}
-	return fallback
+	return name
 }
 
 func (h *Hub) noteRequest(node string, post bool) (first, permitted bool) {

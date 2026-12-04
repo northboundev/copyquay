@@ -48,15 +48,20 @@ func (e *events) publish(name string, value any) {
 	}
 }
 
-func (e *events) serve(w http.ResponseWriter, r *http.Request) {
-	ch, unsubscribe := e.subscribe()
+func (h *Hub) streamEvents(w http.ResponseWriter, r *http.Request) {
+	node := identity(r).Node
+	ch, unsubscribe := h.events.subscribe()
 	defer unsubscribe()
 	w.Header().Set("Content-Type", "text/event-stream")
 	controller := http.NewResponseController(w)
 	send := func(message string) bool {
 		_ = controller.SetWriteDeadline(time.Now().Add(10 * time.Second))
 		_, err := fmt.Fprint(w, message)
-		return err == nil && controller.Flush() == nil
+		if err != nil || controller.Flush() != nil {
+			return false
+		}
+		h.noteRequest(node, false)
+		return true
 	}
 	// The flushed headers are the client's subscription barrier.
 	if !send(": connected\n\n") {
