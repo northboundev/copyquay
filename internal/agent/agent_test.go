@@ -3,9 +3,11 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -16,12 +18,13 @@ import (
 type fakeClipboard struct {
 	mu   sync.Mutex
 	text string
+	err  error
 }
 
 func (f *fakeClipboard) Read() (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.text, nil
+	return f.text, f.err
 }
 
 func (f *fakeClipboard) Write(text string) error {
@@ -46,7 +49,7 @@ func TestAgentDoesNotOverwriteNewerLocalClipboard(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = cb.Write("latest local")
-	u := update{node: "local", clip: sample("1", "stale remote", "other", now)}
+	u := update{node: "local", clip: sample("1", "stale remote", "other", now.Add(time.Hour)), receivedAt: now}
 	applied, err := state.apply(u, now.Add(time.Second))
 	if err != nil || applied {
 		t.Fatal("stale clip should not apply, even before the next poll")
@@ -54,7 +57,8 @@ func TestAgentDoesNotOverwriteNewerLocalClipboard(t *testing.T) {
 	if current, _ := cb.Read(); current != "latest local" || state.pending != current {
 		t.Fatal("local change was lost")
 	}
-	u.clip = sample("2", "latest remote", "other", now.Add(2*time.Second))
+	u.clip = sample("2", "latest remote", "other", now.Add(2*time.Hour))
+	u.receivedAt = now.Add(2 * time.Second)
 	applied, err = state.apply(u, now.Add(3*time.Second))
 	if err != nil || !applied {
 		t.Fatal("newer remote clip was not applied")
@@ -68,8 +72,8 @@ func TestAgentSkipsInvalidRemoteText(t *testing.T) {
 	cb := &fakeClipboard{text: "initial"}
 	state := syncState{clipboard: cb}
 	now := time.Now()
-	for _, text := range []string{"synthetic\x00text", "synthetic\xfftext"} {
-		u := update{node: "local", clip: sample("1", text, "other", now)}
+	for _, text := range []string{"", "synthetic\x00text", "synthetic\xfftext", strings.Repeat("a", clip.MaxText+1)} {
+		u := update{node: "local", clip: sample("1", text, "other", now), receivedAt: now}
 		if applied, err := state.apply(u, now); err != nil || applied {
 			t.Fatalf("invalid text was not skipped: applied=%v, err=%v", applied, err)
 		}
@@ -79,6 +83,51 @@ func TestAgentSkipsInvalidRemoteText(t *testing.T) {
 	}
 	if _, ok := decodeClip([]byte("{\"kind\":\"text\",\"text\":\"\xff\"}")); ok {
 		t.Fatal("invalid UTF-8 was accepted from the hub")
+	}
+}
+
+func TestAgentAppliesRemoteWhenClipboardHasNoReadableText(t *testing.T) {
+	for _, readErr := range []error{nil, errors.New("synthetic read failure")} {
+		cb := &fakeClipboard{text: "initial"}
+		state := syncState{clipboard: cb, send: true}
+		now := time.Now()
+		if err := state.observe(now); err != nil {
+			t.Fatal(err)
+		}
+		cb.text, cb.err = "", readErr
+		item := sample("remote", "incoming synthetic text", "other", now.Add(-time.Hour))
+		u := update{node: "local", clip: item, receivedAt: now}
+		if applied, err := state.apply(u, now.Add(time.Second)); err != nil || !applied {
+			t.Fatalf("remote clip was skipped with read error %v: applied=%v, err=%v", readErr, applied, err)
+		}
+		if cb.text != item.Text || state.pending != "" {
+			t.Fatal("remote text was not applied or was queued for sending")
+		}
+	}
+}
+
+func TestAgentClearsPendingWhenLocalTextCannotBeSent(t *testing.T) {
+	for _, test := range []struct {
+		text string
+		err  error
+	}{
+		{},
+		{text: "synthetic\x00text"},
+		{text: "synthetic\xfftext"},
+		{text: strings.Repeat("a", clip.MaxText+1)},
+		{err: errLargeClipboard},
+		{err: errSensitiveClipboard},
+	} {
+		cb := &fakeClipboard{text: "initial"}
+		state := syncState{clipboard: cb, send: true, pending: "waiting to retry"}
+		now := time.Now()
+		if err := state.observe(now); err != nil {
+			t.Fatal(err)
+		}
+		cb.text, cb.err = test.text, test.err
+		if err := state.observe(now.Add(time.Second)); err != nil || state.pending != "" {
+			t.Fatalf("pending text was not cleared: err=%v", err)
+		}
 	}
 }
 
@@ -92,8 +141,10 @@ func TestAgentSyncDoesNotEchoAppliedClip(t *testing.T) {
 	mux.HandleFunc("GET /api/me", func(w http.ResponseWriter, _ *http.Request) {
 		_ = json.NewEncoder(w).Encode(clip.Source{Node: "local"})
 	})
+	// This hub clock is deliberately ahead of the agent's wall clock.
+	historical := sample("historical", "previous synthetic text", "other", time.Now().Add(time.Hour))
 	mux.HandleFunc("GET /api/clips", func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = fmt.Fprint(w, "[]")
+		_ = json.NewEncoder(w).Encode([]clip.Clip{historical})
 	})
 	mux.HandleFunc("GET /api/events", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -139,7 +190,11 @@ func TestAgentSyncDoesNotEchoAppliedClip(t *testing.T) {
 		t.Fatal("agent never subscribed")
 	}
 
-	remote := sample("remote", "received synthetic text", "other", time.Now())
+	if text, _ := cb.Read(); text != "initial" {
+		t.Fatal("history overwrote the clipboard at startup")
+	}
+	remote := sample("remote", "received synthetic text", "other", historical.CreatedAt.Add(time.Second))
+	stream <- historical
 	stream <- remote
 	select {
 	case id := <-acks:
@@ -198,6 +253,56 @@ func TestLatestTextCanFollowFiftyImages(t *testing.T) {
 	got, err := client.latestText(context.Background())
 	if err != nil || got.ID != want.ID {
 		t.Fatalf("latest text = %q, err = %v", got.ID, err)
+	}
+}
+
+func TestClientBoundsHubResponses(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/me", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprintf(w, `{"node":%q}`, strings.Repeat("a", identityLimit))
+	})
+	mux.HandleFunc("GET /api/clips", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprintf(w, `[{"kind":"image","unused":%q}]`, strings.Repeat("a", itemLimit))
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	client, err := NewClient(server.URL, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.me(t.Context()); err == nil {
+		t.Fatal("oversized identity was accepted")
+	}
+	if _, err := client.latestText(t.Context()); err == nil {
+		t.Fatal("oversized history item was accepted")
+	}
+}
+
+func TestSubscriptionBoundsEvents(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/me", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprint(w, `{"node":"local"}`)
+	})
+	mux.HandleFunc("GET /api/clips", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprint(w, `[]`)
+	})
+	mux.HandleFunc("GET /api/events", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprintf(w, "event: clip\ndata: %s\n\n", strings.Repeat("a", itemLimit+16))
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	client, err := NewClient(server.URL, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	updates := make(chan update, 3)
+	initialized := false
+	if err := client.subscribe(t.Context(), updates, &initialized); err == nil || !strings.Contains(err.Error(), "event limit") {
+		t.Fatalf("expected bounded event stream error, got %v", err)
+	}
+	if len(updates) != 2 {
+		t.Fatal("oversized event was delivered beyond the startup snapshots")
 	}
 }
 

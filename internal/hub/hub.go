@@ -22,40 +22,50 @@ type nodeActivity struct {
 	posts    int
 }
 
+type Config struct {
+	Owner        string
+	Host         string
+	Allow        []string
+	AllowTailnet bool
+	MaxImage     int64
+}
+
 type Hub struct {
 	network   Network
 	store     *clip.Store
-	allow     []string
-	maxImage  int64
+	config    Config
+	uploads   chan struct{}
 	events    events
 	mutations sync.Mutex // publish mutations in store order
 	activity  sync.Mutex
 	seen      map[string]nodeActivity
 	handler   http.Handler
+	origins   http.CrossOriginProtection
 }
 
-func New(network Network, store *clip.Store, allow []string, maxImage int64, shell http.Handler) *Hub {
+func New(network Network, store *clip.Store, config Config, shell http.Handler) *Hub {
 	h := &Hub{
-		network: network, store: store, allow: allow, maxImage: maxImage,
-		events: events{subscribers: make(map[chan event]bool), byNode: make(map[string]int)},
-		seen:   make(map[string]nodeActivity),
+		network: network, store: store, config: config,
+		uploads: make(chan struct{}, 4),
+		events:  events{subscribers: make(map[chan event]bool), byNode: make(map[string]int)},
+		seen:    make(map[string]nodeActivity),
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/me", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, identity(r))
+		writeJSON(w, http.StatusOK, identity(r).Source)
 	})
 	mux.HandleFunc("GET /api/clips", h.list)
-	mux.HandleFunc("POST /api/clips", h.post)
+	mux.HandleFunc("POST /api/clips", h.limitUploads(h.post))
 	mux.HandleFunc("GET /api/clips/{id}/blob", h.blob)
-	mux.HandleFunc("POST /api/clips/{id}/pin", h.pin)
-	mux.HandleFunc("DELETE /api/clips/{id}/pin", h.pin)
-	mux.HandleFunc("DELETE /api/clips/{id}", h.delete)
-	mux.HandleFunc("POST /api/clips/{id}/ack", h.ack)
+	mux.HandleFunc("POST /api/clips/{id}/pin", withoutBody(h.pin))
+	mux.HandleFunc("DELETE /api/clips/{id}/pin", withoutBody(h.pin))
+	mux.HandleFunc("DELETE /api/clips/{id}", withoutBody(h.delete))
+	mux.HandleFunc("POST /api/clips/{id}/ack", withoutBody(h.ack))
 	mux.HandleFunc("GET /api/devices", h.devices)
 	mux.HandleFunc("GET /api/events", h.streamEvents)
-	mux.HandleFunc("POST /share", h.share)
+	mux.HandleFunc("POST /share", h.limitUploads(h.share))
 	mux.Handle("GET /", shell)
-	h.handler = http.NewCrossOriginProtection().Handler(mux)
+	h.handler = mux
 	return h
 }
 
@@ -65,32 +75,53 @@ func identity(r *http.Request) Identity {
 	return r.Context().Value(identityKey{}).(Identity)
 }
 
-func allowed(id Identity, allow []string) bool {
-	for _, selector := range allow {
+func (c Config) allows(node, user string, tags []string) bool {
+	if node == "" {
+		return false
+	}
+	if c.AllowTailnet {
+		return true
+	}
+	if len(c.Allow) == 0 {
+		return len(tags) == 0 && c.Owner != "" && strings.EqualFold(user, c.Owner)
+	}
+	for _, selector := range c.Allow {
 		if strings.HasPrefix(selector, "tag:") {
-			if slices.Contains(id.Tags, selector) {
+			if slices.Contains(tags, selector) {
 				return true
 			}
 			continue
 		}
-		if selector == id.Node || selector == id.User {
+		if strings.EqualFold(selector, node) || (len(tags) == 0 && strings.EqualFold(selector, user)) {
 			return true
 		}
 	}
-	return len(allow) == 0
+	return false
 }
 
 func (h *Hub) identify(ctx context.Context, address string) (Identity, bool) {
 	id, err := h.network.Identify(ctx, address)
-	return id, err == nil && id.Node != "" && allowed(id, h.allow)
+	return id, err == nil && h.config.allows(id.Node, id.User, id.Tags)
 }
 
 func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != "/api/events" {
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(30 * time.Second))
+	}
 	headers := w.Header()
 	headers.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' blob: data:; style-src 'self'; font-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'; object-src 'none'")
 	headers.Set("X-Content-Type-Options", "nosniff")
 	headers.Set("Referrer-Policy", "no-referrer")
 	headers.Set("Cache-Control", "no-store")
+	host := strings.TrimSuffix(strings.TrimSuffix(r.Host, ":443"), ".")
+	if h.config.Host != "" && !strings.EqualFold(host, h.config.Host) {
+		fail(w, http.StatusMisdirectedRequest, "Use the hub's MagicDNS name to access Copyquay.")
+		return
+	}
+	if err := h.origins.Check(r); err != nil {
+		fail(w, http.StatusForbidden, err.Error())
+		return
+	}
 	id, ok := h.identify(r.Context(), r.RemoteAddr)
 	if !ok {
 		fail(w, http.StatusForbidden, "This device cannot access Copyquay.")
@@ -105,6 +136,16 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.handler.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), identityKey{}, id)))
+}
+
+func withoutBody(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
+			fail(w, http.StatusBadRequest, "This request must have an empty body.")
+			return
+		}
+		next(w, r)
+	}
 }
 
 func writeJSON(w http.ResponseWriter, status int, value any) {

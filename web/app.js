@@ -687,6 +687,10 @@ document.addEventListener('paste', event => {
 });
 
 document.addEventListener('dragover', event => {
+  if (event.target.closest?.('input, textarea')) {
+    document.body.classList.remove('dragging');
+    return;
+  }
   if (!Array.from(event.dataTransfer?.types || []).some(type => ['Files', 'text/plain', 'text/uri-list'].includes(type))) return;
   event.preventDefault();
   document.body.classList.add('dragging');
@@ -696,11 +700,21 @@ document.addEventListener('dragleave', event => {
 });
 document.addEventListener('drop', event => {
   document.body.classList.remove('dragging');
+  if (event.target.closest?.('input, textarea')) return;
+  const files = Array.from(event.dataTransfer?.files || []);
+  if (files.length || event.dataTransfer?.types.includes('Files')) {
+    event.preventDefault();
+    if (!files.length || files.some(file => !['image/png', 'image/jpeg', 'image/webp'].includes(file.type))) {
+      report(new Error(t.badInput));
+      return;
+    }
+    void sendClip(files[0]);
+    return;
+  }
   const value = clipboardData(event.dataTransfer);
-  if (!value && !event.dataTransfer?.files.length) return;
+  if (!value) return;
   event.preventDefault();
-  if (value) void sendClip(value);
-  else report(new Error(t.badInput));
+  void sendClip(value);
 });
 
 const stream = new EventSource('/api/events');

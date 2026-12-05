@@ -6,9 +6,14 @@ Copyquay works with Tailscale and is independent of Tailscale Inc.
 
 ## Privacy and access
 
-The hub joins your tailnet as its own node and accepts HTTPS connections through Tailscale. There is no Copyquay account or hosted relay. Every request, including requests for the app and its share endpoint, is checked against the caller's Tailscale identity. The app makes no third-party requests.
+The hub joins your tailnet as its own node and accepts HTTPS connections through Tailscale. There is no Copyquay account or Copyquay server. Every request, including requests for the app and its share endpoint, is checked against the caller's Tailscale identity. The app makes no third-party requests.
 
-Anyone who can reach the hub under your tailnet policy and passes its optional allowlist can read and modify the shared history. The hub keeps that history in memory, including pinned clips, and loses it on restart. Tailscale node state is stored on disk. The clipboard payload is available in plaintext to the running hub.
+What you should know:
+
+- **Passwords sync too.** The agent sends everything you copy as text. Copied passwords stay in the history for 24 hours and reach your other computers' clipboards. Prefer your password manager's autofill.
+- **Only your devices by default.** The hub accepts devices that belong to the Tailscale user who set it up. Anyone you let in with `--allow` or `--allow-tailnet` can read the history and write into the clipboard of every computer running the agent.
+- **Memory only.** The hub keeps the history in memory, in plaintext, and loses it on restart. Only the Tailscale node state is stored on disk.
+- **What Tailscale sees.** Traffic is end-to-end encrypted by WireGuard, but may pass through Tailscale's DERP relays when devices can't connect directly. The hub's HTTPS certificate makes its name, such as `copyquay.tail1234.ts.net`, visible in public certificate transparency logs. The hub doesn't upload diagnostic logs to Tailscale.
 
 ## Install
 
@@ -21,7 +26,7 @@ The full step-by-step guide is in [docs/install.md](docs/install.md) ([en españ
 
 The hub keeps 50 unpinned clips for 24 hours by default (`--max-clips`, `--ttl`). Text is limited to 1 MiB and PNG, JPEG or WebP images to 10 MiB (`--max-image`).
 
-To restrict access with a tailnet grant or the hub's `--allow` list, see [Restrict who can use it](docs/install.md#9-restrict-who-can-use-it).
+To share the hub with other people, or to restrict it further with a tailnet grant, see [Restrict who can use it](docs/install.md#9-restrict-who-can-use-it).
 
 Security details and how to report a vulnerability are in [SECURITY.md](SECURITY.md).
 

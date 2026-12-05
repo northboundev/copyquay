@@ -29,13 +29,18 @@ type fakeNetwork struct {
 
 func (f fakeNetwork) Identify(context.Context, string) (Identity, error) { return f.id, f.err }
 func (f fakeNetwork) Devices(context.Context) ([]Device, error) {
-	return []Device{{Name: "alpha", OS: "linux", Online: true}, {Name: "beta"}}, nil
+	return []Device{
+		{Name: "alpha", OS: "linux", Online: true, User: "u@example.test"},
+		{Name: "beta", User: "other@example.test"},
+		{Name: "gamma", User: "u@example.test", Tags: []string{"tag:test"}},
+	}, nil
 }
 
-var alpha = Identity{Source: clip.Source{Node: "alpha", OS: "linux"}, User: "u@example.test", Tags: []string{"tag:test"}}
+var alpha = Identity{Source: clip.Source{Node: "alpha", OS: "linux"}, User: "u@example.test"}
 
 func newHub(network fakeNetwork, allow []string, maxImage int64) *Hub {
-	return New(network, clip.NewStore(50, time.Hour, clip.DefaultMaxBytes), allow, maxImage, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	config := Config{Owner: alpha.User, Allow: allow, MaxImage: maxImage}
+	return New(network, clip.NewStore(50, time.Hour, clip.DefaultMaxBytes), config, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
 }
@@ -65,23 +70,50 @@ func decode[T any](t *testing.T, w *httptest.ResponseRecorder) T {
 }
 
 func TestIdentityAndAllowlist(t *testing.T) {
-	for _, selector := range []string{"alpha", "u@example.test", "tag:test", "beta"} {
-		h := newHub(fakeNetwork{id: alpha}, []string{selector}, 4096)
-		w := request(h, "GET", "/api/me", "", nil)
-		if selector == "beta" {
-			expectStatus(t, w, 403)
-			continue
-		}
-		expectStatus(t, w, 200)
-		if got := decode[Identity](t, w); got.Node != "alpha" || got.OS != "linux" || got.User != alpha.User {
-			t.Fatal("incorrect identity returned")
-		}
-		if w.Header().Get("Access-Control-Allow-Origin") != "" ||
-			w.Header().Get("Cache-Control") != "no-store" ||
-			w.Header().Get("X-Content-Type-Options") != "nosniff" ||
-			strings.Contains(w.Header().Get("Content-Security-Policy"), "https:") {
-			t.Fatal("incorrect security headers")
-		}
+	tagged := alpha
+	tagged.Tags = []string{"tag:test"}
+	other := alpha
+	other.User = "other@example.test"
+	for _, tt := range []struct {
+		name, selector string
+		id             Identity
+		allowTailnet   bool
+		want           int
+	}{
+		{"default owner", "", alpha, false, 200},
+		{"default foreign owner", "", other, false, 403},
+		{"default tagged", "", tagged, false, 403},
+		{"tailnet", "", other, true, 200},
+		{"tailnet tagged", "", tagged, true, 200},
+		{"exact node name", "ALPHA", tagged, false, 200},
+		{"partial node name", "alp", alpha, false, 403},
+		{"case-insensitive user", "U@EXAMPLE.TEST", alpha, false, 200},
+		{"tagged user", "U@EXAMPLE.TEST", tagged, false, 403},
+		{"tagged match", "tag:test", tagged, false, 200},
+		{"no tag", "tag:test", alpha, false, 403},
+		{"different node", "beta", alpha, false, 403},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newHub(fakeNetwork{id: tt.id}, nil, 4096)
+			if tt.selector != "" {
+				h.config.Allow = []string{tt.selector}
+			}
+			h.config.AllowTailnet = tt.allowTailnet
+			w := request(h, "GET", "/api/me", "", nil)
+			expectStatus(t, w, tt.want)
+			if tt.want != 200 {
+				return
+			}
+			if got := decode[map[string]string](t, w); len(got) != 2 || got["node"] != "alpha" || got["os"] != "linux" {
+				t.Fatal("incorrect identity returned")
+			}
+			if w.Header().Get("Access-Control-Allow-Origin") != "" ||
+				w.Header().Get("Cache-Control") != "no-store" ||
+				w.Header().Get("X-Content-Type-Options") != "nosniff" ||
+				strings.Contains(w.Header().Get("Content-Security-Policy"), "https:") {
+				t.Fatal("incorrect security headers")
+			}
+		})
 	}
 	noIdentity := newHub(fakeNetwork{err: errors.New("whois failed")}, nil, 4096)
 	denied := newHub(fakeNetwork{id: alpha}, []string{"beta"}, 4096)
@@ -100,7 +132,7 @@ func TestIdentityAndAllowlist(t *testing.T) {
 			expectStatus(t, w, 403)
 		}
 	}
-	if allowed(Identity{User: "tag:test"}, []string{"tag:test"}) {
+	if (Config{Allow: []string{"tag:test"}}).allows("alpha", "tag:test", nil) {
 		t.Fatal("a tag selector must match a node tag")
 	}
 }
@@ -130,7 +162,7 @@ func TestTailnetIdentity(t *testing.T) {
 				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
 			})}
 			h := New(Tailnet{Client: client, MagicSuffix: "tail.example.ts.net"}, clip.NewStore(50, time.Hour, clip.DefaultMaxBytes),
-				[]string{"alpha"}, 4096, http.NotFoundHandler())
+				Config{Allow: []string{"alpha"}, MaxImage: 4096}, http.NotFoundHandler())
 			r := httptest.NewRequest("GET", "/api/me", nil)
 			r.RemoteAddr = "100.64.1.2:1234"
 			r.Header.Set("X-Forwarded-For", "100.64.9.9")
@@ -173,6 +205,7 @@ func TestTextAPI(t *testing.T) {
 	expectStatus(t, request(h, "DELETE", path, "", nil), 204)
 	expectStatus(t, request(h, "POST", path+"/ack", "", nil), 404)
 	expectStatus(t, request(h, "GET", "/api/clips?limit=-1", "", nil), 400)
+	h.config.Allow = []string{"alpha", "beta"}
 	w = request(h, "GET", "/api/devices", "", nil)
 	devices := decode[[]Device](t, w)
 	if len(devices) != 2 || !devices[0].HasCopyquay || !devices[0].IsSelf || devices[1].HasCopyquay {
@@ -302,12 +335,189 @@ func TestStorageLimitResponses(t *testing.T) {
 
 func TestCrossOriginMutation(t *testing.T) {
 	h := newHub(fakeNetwork{id: alpha}, nil, 4096)
-	w := httptest.NewRecorder()
-	r := httptest.NewRequest("POST", "https://copyquay.example.test/share", nil)
-	r.Header.Set("Origin", "https://other.example.test")
-	r.Header.Set("Sec-Fetch-Site", "cross-site")
-	h.ServeHTTP(w, r)
-	expectStatus(t, w, 403)
+	for range 21 {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest("POST", "https://copyquay.example.test/share", nil)
+		r.Header.Set("Origin", "https://other.example.test")
+		r.Header.Set("Sec-Fetch-Site", "cross-site")
+		h.ServeHTTP(w, r)
+		expectStatus(t, w, 403)
+	}
+	expectStatus(t, request(h, "POST", "/api/clips", "application/json", strings.NewReader(`{"kind":"text","text":"same origin"}`)), 201)
+}
+
+func TestMagicDNSHost(t *testing.T) {
+	h := newHub(fakeNetwork{id: alpha}, nil, 4096)
+	h.config.Host = "copyquay.tail.example.ts.net"
+	for _, tt := range []struct {
+		host string
+		want int
+	}{
+		{h.config.Host, 200},
+		{strings.ToUpper(h.config.Host) + ":443", 200},
+		{h.config.Host + ".:443", 200},
+		{h.config.Host + ":80", 421},
+		{h.config.Host + ".other.test", 421},
+		{"100.64.1.2", 421},
+		{"", 421},
+	} {
+		r := httptest.NewRequest("GET", "/api/me", nil)
+		r.Host = tt.host
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		expectStatus(t, w, tt.want)
+	}
+}
+
+func TestDeviceInventoryUsesAccessPolicy(t *testing.T) {
+	h := newHub(fakeNetwork{id: alpha}, nil, 4096)
+	w := request(h, "GET", "/api/devices", "", nil)
+	expectStatus(t, w, 200)
+	if got := decode[[]Device](t, w); len(got) != 1 || got[0].Name != "alpha" || !got[0].IsSelf || !got[0].HasCopyquay {
+		t.Fatalf("unexpected owner inventory: %+v", got)
+	}
+	h.config.Allow = []string{"U@EXAMPLE.TEST", "tag:test"}
+	w = request(h, "GET", "/api/devices", "", nil)
+	expectStatus(t, w, 200)
+	if got := decode[[]Device](t, w); len(got) != 2 || got[0].Name != "alpha" || got[1].Name != "gamma" {
+		t.Fatalf("unexpected allowlist inventory: %+v", got)
+	}
+	if strings.Contains(w.Body.String(), "example.test") || strings.Contains(w.Body.String(), "tag:test") {
+		t.Fatal("inventory exposed authorization data")
+	}
+	h.config.AllowTailnet = true
+	w = request(h, "GET", "/api/devices", "", nil)
+	expectStatus(t, w, 200)
+	if got := decode[[]Device](t, w); len(got) != 3 {
+		t.Fatalf("unexpected tailnet inventory: %+v", got)
+	}
+}
+
+type changingInventory struct {
+	fakeNetwork
+	devices []Device
+}
+
+func (n *changingInventory) Devices(context.Context) ([]Device, error) {
+	return n.devices, nil
+}
+
+func TestDeviceEventsUseVisibleSnapshot(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHub(fakeNetwork{id: alpha}, nil, 4096)
+		network := &changingInventory{devices: []Device{{Name: "alpha", User: alpha.User}}}
+		h.network = network
+		events, release := h.events.subscribe("observer")
+		defer release()
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		go h.Maintain(ctx)
+		advance := func() {
+			time.Sleep(5 * time.Second)
+			synctest.Wait()
+		}
+		advance()
+		expectEvent := func() {
+			select {
+			case evt := <-events:
+				if evt.name != "devices" || string(evt.data) != "{}" {
+					t.Fatalf("unexpected device event: %s %s", evt.name, evt.data)
+				}
+			default:
+				t.Fatal("expected a device change")
+			}
+		}
+		expectEvent()
+		network.devices = append(network.devices, Device{Name: "other", User: "other@example.test"})
+		advance()
+		select {
+		case <-events:
+			t.Fatal("an excluded device triggered a device change")
+		default:
+		}
+		network.devices = append(network.devices, Device{Name: "allowed", User: alpha.User})
+		advance()
+		expectEvent()
+	})
+}
+
+type deadlineRecorder struct {
+	*httptest.ResponseRecorder
+	deadlines []time.Time
+}
+
+func (w *deadlineRecorder) SetWriteDeadline(deadline time.Time) error {
+	w.deadlines = append(w.deadlines, deadline)
+	return nil
+}
+
+func TestWriteDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHub(fakeNetwork{id: alpha}, nil, 4096)
+		for _, tt := range []struct {
+			path  string
+			limit time.Duration
+		}{
+			{"/", 30 * time.Second},
+			{"/api/me", 30 * time.Second},
+			{"/api/events", 10 * time.Second},
+		} {
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			w := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
+			h.ServeHTTP(w, httptest.NewRequestWithContext(ctx, "GET", tt.path, nil))
+			if len(w.deadlines) != 1 || !w.deadlines[0].Equal(time.Now().Add(tt.limit)) {
+				t.Fatalf("unexpected deadlines for %s: %v", tt.path, w.deadlines)
+			}
+		}
+	})
+}
+
+func TestBodylessMutations(t *testing.T) {
+	h := newHub(fakeNetwork{id: alpha}, nil, 4096)
+	item, _, _, err := h.store.Add("text", "text/plain", []byte("bodyless probe"), clip.Source{Node: "beta"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/clips/" + item.ID
+	for _, route := range [][2]string{
+		{"POST", path + "/pin"}, {"DELETE", path + "/pin"}, {"POST", path + "/ack"}, {"DELETE", path},
+	} {
+		expectStatus(t, request(h, route[0], route[1], "", strings.NewReader("unwanted body")), 400)
+		r := httptest.NewRequest(route[0], route[1], nil)
+		r.ContentLength = -1
+		r.TransferEncoding = []string{"chunked"}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		expectStatus(t, w, 400)
+	}
+	if clips := h.store.List(1); len(clips) != 1 || clips[0].Pinned || len(clips[0].Delivered) != 0 {
+		t.Fatalf("invalid request mutated the store: %+v", clips)
+	}
+}
+
+func TestUploadLimitSharedByRoutes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHub(fakeNetwork{id: alpha}, nil, 4096)
+		var writers []*io.PipeWriter
+		var responses []chan *httptest.ResponseRecorder
+		for range 4 {
+			reader, writer := io.Pipe()
+			defer writer.Close()
+			writers = append(writers, writer)
+			done := make(chan *httptest.ResponseRecorder, 1)
+			responses = append(responses, done)
+			go func() { done <- request(h, "POST", "/api/clips", "application/json", reader) }()
+		}
+		synctest.Wait()
+		expectStatus(t, request(h, "POST", "/api/clips", "application/json", nil), 429)
+		expectStatus(t, request(h, "POST", "/share", "", nil), 429)
+		for i, writer := range writers {
+			_ = writer.Close()
+			expectStatus(t, <-responses[i], 400)
+		}
+		expectStatus(t, request(h, "POST", "/api/clips", "application/json", strings.NewReader(`{"kind":"text","text":"released upload slot"}`)), 201)
+	})
 }
 
 func TestEventStream(t *testing.T) {

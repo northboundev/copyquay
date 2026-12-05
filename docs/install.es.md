@@ -20,6 +20,8 @@ Esta guía te lleva de cero a tener un portapapeles compartido entre tus ordenad
 12. [Problemas frecuentes](#12-problemas-frecuentes)
 13. [Desinstalar](#13-desinstalar)
 
+> **Antes de empezar: contraseñas.** El agente sincroniza todo lo que copias como texto, contraseñas incluidas. Una contraseña copiada en un ordenador aparece en el historial durante 24 horas y llega al portapapeles de tus otros ordenadores, y el borrado automático de tu gestor de contraseñas no llega a ellos. Usa mejor el autorrelleno del gestor, o borra el recorte del historial después de usarlo.
+
 ## 1. Cómo encajan las piezas
 
 Copyquay es un solo programa, `copyquay`, que funciona de dos formas.
@@ -79,7 +81,7 @@ Tu tailnet tiene ahora un nombre como `tail1234.ts.net`, que aparece en esa mism
    | Linux en Raspberry Pi 4/5 u otro ARM | `copyquay-linux-arm64` |
    | Windows | `copyquay-windows-amd64.exe` |
 
-3. Si quieres, comprueba el archivo con `SHA256SUMS`, de la misma versión:
+3. Comprueba el archivo con `SHA256SUMS`, de la misma versión. No te lo saltes: demuestra que la descarga no se ha alterado. El comando tiene que mostrar `OK` junto a tu archivo:
 
    ```sh
    sha256sum -c SHA256SUMS --ignore-missing   # Linux
@@ -117,10 +119,10 @@ Instala [Go](https://go.dev/dl/) 1.27.4 o posterior y después:
 ```sh
 git clone https://github.com/northboundev/Copyquay.git
 cd Copyquay
-CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o copyquay ./cmd/copyquay
+CGO_ENABLED=0 go build -trimpath -tags ts_omit_logtail,ts_omit_peerapiserver -ldflags "-s -w" -o copyquay ./cmd/copyquay
 ```
 
-En Windows, usa `-o copyquay.exe`. Para compilar para otro sistema, define `GOOS` y `GOARCH`, por ejemplo `GOOS=darwin GOARCH=arm64`.
+Las dos etiquetas desactivan el envío de registros de diagnóstico a Tailscale y su servicio *peer API*, que Copyquay no necesita. Las versiones publicadas se compilan igual. En Windows, usa `-o copyquay.exe`. Para compilar para otro sistema, define `GOOS` y `GOARCH`, por ejemplo `GOOS=darwin GOARCH=arm64`.
 
 ## 5. Arranca el servidor
 
@@ -149,8 +151,17 @@ Opciones útiles:
 | `--max-image` | `10485760` | Tamaño máximo de imagen en bytes (10 MiB) |
 | `--max-bytes` | `268435456` | Memoria total para el historial, fijados incluidos, en bytes (256 MiB) |
 | `--allow` | ninguno | Limita el acceso, mira el [paso 9](#9-limita-quién-puede-usarlo) |
+| `--allow-tailnet` | desactivado | Acepta a todos los dispositivos que permita tu tailnet, no solo los tuyos |
 
-Para instalarlo sin intervención, crea una [clave de autenticación](https://login.tailscale.com/admin/settings/keys) y pásala una vez como `TS_AUTHKEY=… copyquay serve` en lugar de abrir el enlace. No guardes la clave en scripts ni en el historial de la terminal.
+Para instalarlo sin intervención, crea una [clave de autenticación](https://login.tailscale.com/admin/settings/keys) de un solo uso y con caducidad corta, y pásala sin que quede en el historial de la terminal:
+
+```sh
+read -rs TS_AUTHKEY && export TS_AUTHKEY   # pega la clave y pulsa Intro
+~/.local/bin/copyquay serve
+unset TS_AUTHKEY
+```
+
+La clave solo hace falta la primera vez. No la guardes en scripts ni en archivos de servicio.
 
 ## 6. Deja el servidor siempre en marcha
 
@@ -166,7 +177,7 @@ Para el servidor del paso 5 con Ctrl+C y configúralo para que arranque solo.
    After=network-online.target
 
    [Service]
-   ExecStart=%h/.local/bin/copyquay serve --state-dir %h/.local/share/copyquay
+   ExecStart=%h/.local/bin/copyquay serve
    Restart=on-failure
    RestartSec=5
    NoNewPrivileges=yes
@@ -184,7 +195,7 @@ Para el servidor del paso 5 con Ctrl+C y configúralo para que arranque solo.
    sudo loginctl enable-linger "$USER"
    ```
 
-3. Si el servidor nunca ha iniciado sesión con esa `--state-dir`, busca el enlace de inicio de sesión en el registro:
+3. El servicio usa la misma carpeta de estado que el paso 5, así que inicia sesión solo. Si alguna vez vuelve a pedirlo, busca el enlace en el registro:
 
    ```sh
    journalctl --user -u copyquay -f
@@ -207,19 +218,22 @@ Crea `~/Library/LaunchAgents/dev.copyquay.hub.plist` y cambia `TU_USUARIO` por t
   </array>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
-  <key>StandardErrorPath</key><string>/tmp/copyquay-hub.log</string>
+  <key>StandardErrorPath</key><string>/Users/TU_USUARIO/Library/Logs/copyquay-hub.log</string>
 </dict>
 </plist>
 ```
 
-Cárgalo con `launchctl load ~/Library/LaunchAgents/dev.copyquay.hub.plist`. El registro queda en `/tmp/copyquay-hub.log`.
+Cárgalo con `launchctl load ~/Library/LaunchAgents/dev.copyquay.hub.plist`. El registro queda en `~/Library/Logs/copyquay-hub.log`.
 
 ### Windows
 
-Ejecuta esto una vez en PowerShell, cambiando la ruta si dejaste el archivo en otro sitio:
+Ejecuta esto una vez en PowerShell, cambiando la ruta si dejaste el archivo en otro sitio. No hace falta una ventana de administrador:
 
 ```powershell
-schtasks /create /tn "Copyquay hub" /sc onlogon /tr "\"$env:USERPROFILE\Copyquay\copyquay.exe\" serve"
+$action = New-ScheduledTaskAction -Execute "$env:USERPROFILE\Copyquay\copyquay.exe" -Argument "serve"
+$trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
+$settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
+Register-ScheduledTask -TaskName "Copyquay hub" -Action $action -Trigger $trigger -Settings $settings
 ```
 
 ## 7. Conecta tus ordenadores
@@ -258,7 +272,7 @@ Para sincronizar en un solo sentido, añade `--send-only` (este ordenador envía
   </array>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
-  <key>StandardErrorPath</key><string>/tmp/copyquay-agent.log</string>
+  <key>StandardErrorPath</key><string>/Users/TU_USUARIO/Library/Logs/copyquay-agent.log</string>
 </dict>
 </plist>
 ```
@@ -284,10 +298,13 @@ WantedBy=graphical-session.target
 
 Después ejecuta `systemctl --user enable --now copyquay-agent`.
 
-**Windows:** en PowerShell:
+**Windows:** en PowerShell, con la dirección de tu servidor:
 
 ```powershell
-schtasks /create /tn "Copyquay agent" /sc onlogon /tr "\"$env:USERPROFILE\Copyquay\copyquay.exe\" agent --hub https://copyquay.tail1234.ts.net"
+$action = New-ScheduledTaskAction -Execute "$env:USERPROFILE\Copyquay\copyquay.exe" -Argument "agent --hub https://copyquay.tail1234.ts.net"
+$trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
+$settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
+Register-ScheduledTask -TaskName "Copyquay agent" -Action $action -Trigger $trigger -Settings $settings
 ```
 
 ## 8. Instala la app en el móvil o la tablet
@@ -314,7 +331,14 @@ Una vez instalada, Copyquay aparece también en el menú Compartir de Android. C
 
 ## 9. Limita quién puede usarlo
 
-Por defecto, cualquiera a quien la política de tu tailnet deje llegar al servidor puede leer y cambiar el historial. Si compartes la tailnet con otras personas, limítalo.
+Quien pueda usar el servidor puede leer el historial y añadir recortes, y lo que añade se escribe directamente en el portapapeles de cada ordenador con el agente. Un dispositivo comprometido podría, por ejemplo, dejarte un comando listo para pegar en la terminal. En ordenadores delicados, usa el agente con `--send-only`.
+
+Por defecto, el servidor solo acepta dispositivos del mismo usuario de Tailscale que lo aprobó en el paso 5. Si todos tus dispositivos usan tu propia cuenta, no tienes que cambiar nada.
+
+Para dejar entrar a otras personas o a dispositivos con etiqueta, elige una de estas opciones:
+
+- `--allow`, para decir exactamente quién entra. Mira [más abajo](#con-la-lista-de-permitidos-del-servidor).
+- `--allow-tailnet`, para aceptar a todos los dispositivos que la política de tu tailnet deje llegar al servidor. Úsalo solo junto con una regla como la de abajo.
 
 ### Con la política de la tailnet (recomendado)
 
@@ -341,11 +365,13 @@ Por defecto, cualquiera a quien la política de tu tailnet deje llegar al servid
 
 3. En [Machines](https://login.tailscale.com/admin/machines), abre el dispositivo `copyquay`, elige **Edit ACL tags** y añade `tag:copyquay`.
 
+Si etiquetas así el servidor, deja de pertenecer a un usuario, así que no arrancará hasta que añadas `--allow` o `--allow-tailnet`.
+
 Las reglas *grants* solo añaden acceso. Si otra regla, como el «permitir todo» por defecto, ya deja a todos llegar a todos los dispositivos, quítala o restríngela. Más detalles en la [referencia de grants](https://tailscale.com/docs/reference/syntax/grants).
 
 ### Con la lista de permitidos del servidor
 
-También puedes decirle al propio servidor qué dispositivos, etiquetas o usuarios acepta. Quien se conecte tiene que coincidir con al menos uno:
+Dile al servidor qué dispositivos, etiquetas o usuarios acepta. Quien se conecte tiene que coincidir con al menos uno. Al usar `--allow` se sustituye la regla de «mismo usuario», así que incluye también tu propio usuario:
 
 ```sh
 copyquay serve --allow mi-portatil --allow tag:clipboard --allow you@example.com
@@ -382,7 +408,8 @@ Al reiniciar el servidor se borra el historial. Los móviles cargan la app nueva
 | --- | --- |
 | La dirección del servidor no carga | Comprueba que Tailscale está conectado en ese dispositivo y que el servidor está en marcha. En la primera visita, espera unos segundos. |
 | El navegador avisa del certificado, o el servidor registra un error de certificado | Los certificados HTTPS están desactivados. Actívalos como en el [paso 3](#3-prepara-tu-tailnet) y reinicia el servidor. |
-| «Este dispositivo no tiene permiso para usar este servidor» | El dispositivo no coincide con `--allow`. Añade su nombre, etiqueta o usuario. |
+| «Este dispositivo no tiene permiso para usar este servidor» | El dispositivo es de otro usuario de Tailscale o no coincide con `--allow`. Añade su nombre, etiqueta o usuario con `--allow`. |
+| El servidor no arranca y pide `--allow` o `--allow-tailnet` | El servidor tiene etiqueta, así que no hay dueño con el que comparar. Usa una de las dos, como en el [paso 9](#9-limita-quién-puede-usarlo). |
 | Agente en Linux: «clipboard unavailable» | Instala `wl-clipboard` (Wayland) o `xclip` (X11) y ejecuta el agente dentro de tu sesión de escritorio, no por SSH. |
 | macOS: «no se puede abrir porque no se puede verificar el desarrollador» | Ejecuta `xattr -d com.apple.quarantine` sobre el programa, como en el paso 4. |
 | iPhone: el icono tiene esquinas blancas o se ve antiguo | Borra Copyquay de la pantalla de inicio y vuelve a añadirlo desde Safari. iOS guarda el icono en caché. |
@@ -403,7 +430,7 @@ Para ver qué hace el servidor, mira su registro: `journalctl --user -u copyquay
    rm ~/.config/systemd/user/copyquay*.service
    ```
 
-   En macOS, ejecuta `launchctl unload` sobre cada plist y bórralo. En Windows, ejecuta `schtasks /delete /tn "Copyquay hub"` y `schtasks /delete /tn "Copyquay agent"`.
+   En macOS, ejecuta `launchctl unload` sobre cada plist y bórralo. En Windows, ejecuta `Unregister-ScheduledTask -TaskName "Copyquay hub" -Confirm:$false`, y lo mismo con `"Copyquay agent"`.
 
 2. Borra el programa y la carpeta de estado del servidor: la `--state-dir` que usaste, o `copyquay` dentro de tu carpeta de configuración de usuario.
 3. En [Machines](https://login.tailscale.com/admin/machines), elimina el dispositivo `copyquay`.

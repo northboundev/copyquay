@@ -6,3 +6,9 @@
 /dist/
 /coverage.out
 /.env
+
+# Tailscale state and logs from local runs
+tailscaled.state
+tailscaled*.log*
+/state/
+.env.*

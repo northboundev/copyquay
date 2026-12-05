@@ -20,6 +20,8 @@ This guide takes you from nothing to a clipboard shared between your computers a
 12. [Troubleshooting](#12-troubleshooting)
 13. [Uninstall](#13-uninstall)
 
+> **Before you start: passwords.** The agent syncs everything you copy as text, passwords included. A password you copy on one computer appears in the history for 24 hours and lands in the clipboard of your other computers, and your password manager's auto-clear doesn't reach them. Prefer your password manager's autofill, or delete the clip from the history after using it.
+
 ## 1. How the pieces fit
 
 Copyquay is a single program, `copyquay`, that runs in two modes.
@@ -79,7 +81,7 @@ Your tailnet now has a name like `tail1234.ts.net`, shown on the same page. The 
    | Linux on Raspberry Pi 4/5 or other ARM | `copyquay-linux-arm64` |
    | Windows | `copyquay-windows-amd64.exe` |
 
-3. Optionally, check the file against `SHA256SUMS` from the same release:
+3. Check the file against `SHA256SUMS` from the same release. Don't skip this: it proves the download wasn't altered. The command must print `OK` for your file:
 
    ```sh
    sha256sum -c SHA256SUMS --ignore-missing   # Linux
@@ -117,10 +119,10 @@ Install [Go](https://go.dev/dl/) 1.27.4 or newer, then:
 ```sh
 git clone https://github.com/northboundev/Copyquay.git
 cd Copyquay
-CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o copyquay ./cmd/copyquay
+CGO_ENABLED=0 go build -trimpath -tags ts_omit_logtail,ts_omit_peerapiserver -ldflags "-s -w" -o copyquay ./cmd/copyquay
 ```
 
-On Windows, use `-o copyquay.exe`. To build for another system, set `GOOS` and `GOARCH`, for example `GOOS=darwin GOARCH=arm64`.
+The two tags turn off Tailscale's diagnostic log upload and its peer API listener, which Copyquay doesn't need. Release binaries are built the same way. On Windows, use `-o copyquay.exe`. To build for another system, set `GOOS` and `GOARCH`, for example `GOOS=darwin GOARCH=arm64`.
 
 ## 5. Start the hub
 
@@ -149,8 +151,17 @@ Useful options:
 | `--max-image` | `10485760` | Maximum image size in bytes (10 MiB) |
 | `--max-bytes` | `268435456` | Total memory for the history, pinned items included, in bytes (256 MiB) |
 | `--allow` | none | Limit access, see [step 9](#9-restrict-who-can-use-it) |
+| `--allow-tailnet` | off | Accept every device your tailnet policy allows, not just your own |
 
-For unattended setup, create an [auth key](https://login.tailscale.com/admin/settings/keys) and pass it once as `TS_AUTHKEY=… copyquay serve` instead of opening the login link. Don't store the key in scripts or shell history.
+For unattended setup, create a one-off [auth key](https://login.tailscale.com/admin/settings/keys) with a short expiry, and pass it without leaving it in your shell history:
+
+```sh
+read -rs TS_AUTHKEY && export TS_AUTHKEY   # paste the key, then press Enter
+~/.local/bin/copyquay serve
+unset TS_AUTHKEY
+```
+
+The key is only needed the first time. Don't store it in scripts or service files.
 
 ## 6. Keep the hub running
 
@@ -166,7 +177,7 @@ Stop the hub you started in step 5 with Ctrl+C, then set it up to start on its o
    After=network-online.target
 
    [Service]
-   ExecStart=%h/.local/bin/copyquay serve --state-dir %h/.local/share/copyquay
+   ExecStart=%h/.local/bin/copyquay serve
    Restart=on-failure
    RestartSec=5
    NoNewPrivileges=yes
@@ -184,7 +195,7 @@ Stop the hub you started in step 5 with Ctrl+C, then set it up to start on its o
    sudo loginctl enable-linger "$USER"
    ```
 
-3. If the hub hasn't signed in before with this `--state-dir`, find the login link in the log:
+3. The service uses the same state folder as step 5, so it signs in on its own. If it ever asks again, find the login link in the log:
 
    ```sh
    journalctl --user -u copyquay -f
@@ -207,19 +218,22 @@ Create `~/Library/LaunchAgents/dev.copyquay.hub.plist`, replacing `YOU` with you
   </array>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
-  <key>StandardErrorPath</key><string>/tmp/copyquay-hub.log</string>
+  <key>StandardErrorPath</key><string>/Users/YOU/Library/Logs/copyquay-hub.log</string>
 </dict>
 </plist>
 ```
 
-Load it with `launchctl load ~/Library/LaunchAgents/dev.copyquay.hub.plist`. The log is in `/tmp/copyquay-hub.log`.
+Load it with `launchctl load ~/Library/LaunchAgents/dev.copyquay.hub.plist`. The log is in `~/Library/Logs/copyquay-hub.log`.
 
 ### Windows
 
-Run this once in PowerShell, replacing the path if you put the file elsewhere:
+Run this once in PowerShell, replacing the path if you put the file elsewhere. It doesn't need an administrator window:
 
 ```powershell
-schtasks /create /tn "Copyquay hub" /sc onlogon /tr "\"$env:USERPROFILE\Copyquay\copyquay.exe\" serve"
+$action = New-ScheduledTaskAction -Execute "$env:USERPROFILE\Copyquay\copyquay.exe" -Argument "serve"
+$trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
+$settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
+Register-ScheduledTask -TaskName "Copyquay hub" -Action $action -Trigger $trigger -Settings $settings
 ```
 
 ## 7. Connect your computers
@@ -258,7 +272,7 @@ To sync in only one direction, add `--send-only` (this computer sends but never 
   </array>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
-  <key>StandardErrorPath</key><string>/tmp/copyquay-agent.log</string>
+  <key>StandardErrorPath</key><string>/Users/YOU/Library/Logs/copyquay-agent.log</string>
 </dict>
 </plist>
 ```
@@ -284,10 +298,13 @@ WantedBy=graphical-session.target
 
 Then run `systemctl --user enable --now copyquay-agent`.
 
-**Windows:** in PowerShell:
+**Windows:** in PowerShell, with your hub URL:
 
 ```powershell
-schtasks /create /tn "Copyquay agent" /sc onlogon /tr "\"$env:USERPROFILE\Copyquay\copyquay.exe\" agent --hub https://copyquay.tail1234.ts.net"
+$action = New-ScheduledTaskAction -Execute "$env:USERPROFILE\Copyquay\copyquay.exe" -Argument "agent --hub https://copyquay.tail1234.ts.net"
+$trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
+$settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
+Register-ScheduledTask -TaskName "Copyquay agent" -Action $action -Trigger $trigger -Settings $settings
 ```
 
 ## 8. Install the app on your phone or tablet
@@ -314,7 +331,14 @@ Once installed, Copyquay also appears in the Android share menu. Share text, a l
 
 ## 9. Restrict who can use it
 
-By default, anyone your tailnet policy lets reach the hub can read and change the history. If you share your tailnet with other people, limit it.
+Anyone who can use the hub can read the history and add to it, and anything added is written straight into the clipboard of every computer running the agent. A compromised device could, for example, leave a command ready to paste into your terminal. On sensitive computers, run the agent with `--send-only`.
+
+By default, the hub only accepts devices that belong to the same Tailscale user who approved the hub in step 5. If all your devices are signed in with your own account, you don't need to change anything.
+
+To let other people or tagged devices in, choose one of these:
+
+- `--allow`, to name exactly who gets in. See [below](#with-the-hubs-allowlist).
+- `--allow-tailnet`, to accept every device your tailnet policy lets reach the hub. Only use it together with a tailnet grant like the one below.
 
 ### With your tailnet policy (recommended)
 
@@ -341,11 +365,13 @@ By default, anyone your tailnet policy lets reach the hub can read and change th
 
 3. In [Machines](https://login.tailscale.com/admin/machines), open the `copyquay` device, select **Edit ACL tags**, and add `tag:copyquay`.
 
+If you tag the hub this way, it no longer belongs to a user, so it won't start until you also pass `--allow` or `--allow-tailnet`.
+
 Grants only add access. If another rule, such as the default "allow all", already lets everyone reach every device, remove or narrow it. See the [grants reference](https://tailscale.com/docs/reference/syntax/grants).
 
 ### With the hub's allowlist
 
-You can also tell the hub itself which devices, tags or users to accept. A caller must match at least one entry:
+Tell the hub which devices, tags or users to accept. A caller must match at least one entry. When you pass `--allow`, it replaces the default "same user" rule, so include your own login too:
 
 ```sh
 copyquay serve --allow my-laptop --allow tag:clipboard --allow you@example.com
@@ -382,7 +408,8 @@ Restarting the hub clears the history. Phones pick up the new app the next time 
 | --- | --- |
 | The hub URL doesn't load | Check that Tailscale is connected on that device and that the hub is running. Wait a few seconds on the first visit. |
 | The browser warns about the certificate, or the hub logs a certificate error | HTTPS certificates are off. Turn them on as in [step 3](#3-prepare-your-tailnet) and restart the hub. |
-| "This device is not allowed to use this hub" | The device doesn't match `--allow`. Add its name, tag or user login. |
+| "This device is not allowed to use this hub" | The device belongs to another Tailscale user or doesn't match `--allow`. Add its name, tag or user login with `--allow`. |
+| The hub won't start and asks for `--allow` or `--allow-tailnet` | The hub is tagged, so there is no owner to compare against. Pass one of the two, as in [step 9](#9-restrict-who-can-use-it). |
 | Linux agent: "clipboard unavailable" | Install `wl-clipboard` (Wayland) or `xclip` (X11), and run the agent inside your desktop session, not over SSH. |
 | macOS: "cannot be opened because the developer cannot be verified" | Run `xattr -d com.apple.quarantine` on the binary, as in step 4. |
 | iPhone: the icon has white corners or looks old | Delete Copyquay from the home screen and add it again from Safari. iOS caches the icon. |
@@ -403,7 +430,7 @@ To see what the hub is doing, read its log: `journalctl --user -u copyquay` on L
    rm ~/.config/systemd/user/copyquay*.service
    ```
 
-   On macOS, run `launchctl unload` on each plist and delete it. On Windows, run `schtasks /delete /tn "Copyquay hub"` and `schtasks /delete /tn "Copyquay agent"`.
+   On macOS, run `launchctl unload` on each plist and delete it. On Windows, run `Unregister-ScheduledTask -TaskName "Copyquay hub" -Confirm:$false`, and the same for `"Copyquay agent"`.
 
 2. Delete the binary and the hub's state folder: the `--state-dir` you used, or `copyquay` inside your user configuration directory.
 3. In [Machines](https://login.tailscale.com/admin/machines), remove the `copyquay` device.

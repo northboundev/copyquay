@@ -18,10 +18,17 @@ type Clipboard interface {
 
 type systemClipboard struct{}
 
-func (systemClipboard) Read() (string, error)   { return clipboard.ReadAll() }
 func (systemClipboard) Write(text string) error { return clipboard.WriteAll(text) }
 
+var (
+	errSensitiveClipboard = errors.New("skipping clipboard content marked as sensitive")
+	errLargeClipboard     = errors.New("clipboard text too large, skipping")
+)
+
 func SystemClipboard() (Clipboard, error) {
+	if err := configureClipboard(); err != nil {
+		return nil, err
+	}
 	if clipboard.Unsupported {
 		return nil, errors.New("clipboard unavailable; on Linux install xclip or xsel for X11, or wl-clipboard for Wayland")
 	}
@@ -42,51 +49,68 @@ type syncState struct {
 
 func (s *syncState) observe(now time.Time) error {
 	text, err := s.clipboard.Read()
-	if err != nil {
+	if err != nil && err != errLargeClipboard && err != errSensitiveClipboard {
 		return err
 	}
-	hash := clip.Hash([]byte(text))
-	if s.hash == "" {
-		s.hash = hash
-		return nil
+	if len(text) > clip.MaxText {
+		err = errLargeClipboard
+	}
+	var hash string
+	if err != nil {
+		hash = err.Error()
+		text = ""
+	} else {
+		hash = clip.Hash([]byte(text))
 	}
 	if s.hash == hash {
 		return nil
 	}
+	if err != nil && s.send {
+		log.Print(err)
+	}
+	if s.hash == "" {
+		s.hash = hash
+		return nil
+	}
 	s.hash = hash
-	s.lastLocalChange = now
+	if clip.ValidText(text) && text != "" {
+		s.lastLocalChange = now
+	} else {
+		s.lastLocalChange = time.Time{}
+		text = ""
+	}
 	if s.send {
 		s.pending = text
 		s.nextSend = time.Time{}
 		s.sendDelay = 0
-		if len(text) > clip.MaxText {
-			log.Print("Clipboard text exceeds 1 MiB and was skipped.")
-			s.pending = ""
-		}
 	}
 	return nil
 }
 
 func (s *syncState) apply(u update, now time.Time) (bool, error) {
 	item := u.clip
+	if u.baseline {
+		s.latestRemoteTime, s.latestRemoteID = item.CreatedAt, item.ID
+		return false, nil
+	}
 	if item.Kind != "text" || item.ID == "" ||
 		item.CreatedAt.Before(s.latestRemoteTime) ||
 		(item.CreatedAt.Equal(s.latestRemoteTime) && item.ID <= s.latestRemoteID) {
 		return false, nil
 	}
-	if !clip.ValidText(item.Text) {
+	if len(item.Text) > clip.MaxText || item.Text == "" || !clip.ValidText(item.Text) {
 		log.Print("Received invalid clipboard text. Skipping it.")
 		return false, nil
 	}
-	if err := s.observe(now); err != nil {
-		return false, err
-	}
-	applied := item.Source.Node != u.node && item.CreatedAt.After(s.lastLocalChange)
-	if applied && s.hash != item.SHA256 {
+	readErr := s.observe(now)
+	// Compare local observation times. Hub timestamps only order remote clips.
+	applied := item.Source.Node != u.node && u.receivedAt.After(s.lastLocalChange)
+	hash := clip.Hash([]byte(item.Text))
+	if applied && (readErr != nil || s.hash != hash) {
 		if err := s.clipboard.Write(item.Text); err != nil {
 			return false, err
 		}
-		s.hash = item.SHA256
+		s.hash = hash
 	}
 	if applied {
 		s.pending = ""
@@ -102,11 +126,17 @@ func nextDelay(delay time.Duration) time.Duration {
 func listen(ctx context.Context, client *Client, updates chan<- update) {
 	defer close(updates)
 	var delay time.Duration
+	initialized := false
 	for ctx.Err() == nil {
-		ready, _ := client.subscribe(ctx, updates)
-		if ready {
+		started := time.Now()
+		err := client.subscribe(ctx, updates, &initialized)
+		if ctx.Err() != nil {
+			return
+		}
+		if time.Since(started) >= 30*time.Second {
 			delay = 0
 		}
+		log.Printf("Clipboard subscription lost: %v", err)
 		delay = nextDelay(delay)
 		timer := time.NewTimer(delay)
 		select {
@@ -123,6 +153,9 @@ func (s *syncState) flush(ctx context.Context, client *Client, now time.Time) {
 		return
 	}
 	err := client.send(ctx, s.pending)
+	if ctx.Err() != nil {
+		return
+	}
 	if err == nil {
 		s.pending = ""
 		return
@@ -134,7 +167,7 @@ func (s *syncState) flush(ctx context.Context, client *Client, now time.Time) {
 		return
 	}
 	if s.sendDelay == 0 {
-		log.Print("Could not send clipboard text. Retrying.")
+		log.Printf("Could not send clipboard text. Retrying: %v", err)
 	}
 	s.sendDelay = nextDelay(s.sendDelay)
 	s.nextSend = time.Now().Add(s.sendDelay)
@@ -142,8 +175,9 @@ func (s *syncState) flush(ctx context.Context, client *Client, now time.Time) {
 
 func Run(ctx context.Context, client *Client, clipboard Clipboard, send, receive bool) error {
 	state := syncState{clipboard: clipboard, send: send}
-	if err := state.observe(time.Now()); err != nil {
-		return errors.New("cannot read the system clipboard; start the agent in a desktop session with clipboard access")
+	readFailed := state.observe(time.Now()) != nil
+	if readFailed {
+		log.Print("Could not read the system clipboard. Retrying.")
 	}
 	var updates chan update
 	if receive {
@@ -152,7 +186,6 @@ func Run(ctx context.Context, client *Client, clipboard Clipboard, send, receive
 	}
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
-	readFailed := false
 	for {
 		select {
 		case <-ctx.Done():

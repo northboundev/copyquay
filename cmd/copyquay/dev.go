@@ -38,6 +38,8 @@ func permitsHTTP(rawURL string) bool {
 
 type devNodeKey struct{}
 
+const devOwner = "dev"
+
 type devNetwork struct {
 	mu    sync.Mutex
 	nodes map[string]struct{}
@@ -48,7 +50,7 @@ func (d *devNetwork) Identify(ctx context.Context, _ string) (hub.Identity, erro
 	d.mu.Lock()
 	d.nodes[node] = struct{}{}
 	d.mu.Unlock()
-	return hub.Identity{Source: clip.Source{Node: node, OS: "dev"}, User: "dev"}, nil
+	return hub.Identity{Source: clip.Source{Node: node, OS: "dev"}, User: devOwner}, nil
 }
 
 func (d *devNetwork) Devices(context.Context) ([]hub.Device, error) {
@@ -56,7 +58,7 @@ func (d *devNetwork) Devices(context.Context) ([]hub.Device, error) {
 	defer d.mu.Unlock()
 	devices := make([]hub.Device, 0, len(d.nodes))
 	for node := range d.nodes {
-		devices = append(devices, hub.Device{Name: node, OS: "dev", Online: true})
+		devices = append(devices, hub.Device{Name: node, OS: "dev", Online: true, User: devOwner})
 	}
 	return devices, nil
 }
@@ -91,5 +93,6 @@ func (d devOptions) run(ctx context.Context, options serveFlags) (bool, error) {
 		})
 	}
 	log.Print("Copyquay dev is ready at http://" + listener.Addr().String())
+	options.hub.Owner = devOwner
 	return true, serveHTTP(ctx, listener, options, &devNetwork{nodes: make(map[string]struct{})}, wrap)
 }

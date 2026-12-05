@@ -17,7 +17,7 @@ import (
 
 type Identity struct {
 	clip.Source
-	User   string   `json:"user"`
+	User   string   `json:"-"`
 	Tags   []string `json:"-"`
 	nodeID string
 }
@@ -29,6 +29,8 @@ type Device struct {
 	LastSeen    *time.Time `json:"lastSeen"`
 	IsSelf      bool       `json:"isSelf"`
 	HasCopyquay bool       `json:"hasCopyquay"`
+	User        string     `json:"-"`
+	Tags        []string   `json:"-"`
 }
 
 type Network interface {
@@ -72,10 +74,15 @@ func (t Tailnet) Devices(ctx context.Context) ([]Device, error) {
 	result := make([]Device, 0, len(status.Peer)+1)
 	add := func(peer *ipnstate.PeerStatus) {
 		name := t.nodeName(peer.DNSName)
-		if name == "" {
+		if name == "" || peer.ShareeNode {
 			return
 		}
 		device := Device{Name: name, OS: peer.OS, Online: peer.Online}
+		if peer.IsTagged() {
+			device.Tags = peer.Tags.AsSlice()
+		} else {
+			device.User = status.User[peer.UserID].LoginName
+		}
 		if !peer.LastSeen.IsZero() {
 			device.LastSeen = &peer.LastSeen
 		}
@@ -124,17 +131,20 @@ func (h *Hub) deviceSnapshot(ctx context.Context, caller string) ([]Device, erro
 	if err != nil {
 		return nil, err
 	}
-	devices = append([]Device{}, devices...)
+	visible := make([]Device, 0, len(devices))
 	h.activity.Lock()
 	defer h.activity.Unlock()
 	now := time.Now()
-	for i := range devices {
-		d := &devices[i]
+	for _, d := range devices {
+		if !h.config.allows(d.Name, d.User, d.Tags) {
+			continue
+		}
 		d.HasCopyquay = now.Sub(h.seen[d.Name].lastSeen) < 24*time.Hour
 		d.IsSelf = d.Name == caller
+		visible = append(visible, d)
 	}
-	slices.SortFunc(devices, func(a, b Device) int { return strings.Compare(a.Name, b.Name) })
-	return devices, nil
+	slices.SortFunc(visible, func(a, b Device) int { return strings.Compare(a.Name, b.Name) })
+	return visible, nil
 }
 
 func (h *Hub) devices(w http.ResponseWriter, r *http.Request) {

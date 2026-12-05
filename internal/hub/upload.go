@@ -16,6 +16,18 @@ var (
 	errInput = errors.New("Send non-empty text or a PNG, JPEG or WebP image.")
 )
 
+func (h *Hub) limitUploads(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case h.uploads <- struct{}{}:
+			defer func() { <-h.uploads }()
+			next(w, r)
+		default:
+			fail(w, http.StatusTooManyRequests, "Too many uploads in progress. Try again in a few seconds.")
+		}
+	}
+}
+
 func uploadError(w http.ResponseWriter, err error) {
 	var maxBytes *http.MaxBytesError
 	switch {
@@ -69,7 +81,7 @@ func readText(w http.ResponseWriter, r *http.Request) (upload, error) {
 }
 
 func (h *Hub) readForm(w http.ResponseWriter, r *http.Request, share bool) (upload, error) {
-	limit := h.maxImage + (64 << 10)
+	limit := h.config.MaxImage + (64 << 10)
 	if share {
 		limit += clip.MaxText
 	}
@@ -93,7 +105,7 @@ func (h *Hub) readForm(w http.ResponseWriter, r *http.Request, share bool) (uplo
 			if image.kind != "" {
 				return upload{}, errInput
 			}
-			data, err := readLimited(part, h.maxImage)
+			data, err := readLimited(part, h.config.MaxImage)
 			if err != nil {
 				return upload{}, err
 			}

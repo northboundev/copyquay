@@ -16,6 +16,7 @@ import (
 const version = "0.1.0"
 
 func main() {
+	detachScheduledConsole(os.Args[1:])
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := run(ctx, os.Args[1:]); err != nil {
@@ -37,7 +38,11 @@ func run(ctx context.Context, args []string) error {
 		if len(args) != 1 {
 			return errors.New("usage: copyquay version")
 		}
-		fmt.Println("copyquay " + version)
+		if hardenedBuild {
+			fmt.Println("copyquay " + version + " (hardened)")
+		} else {
+			fmt.Println("copyquay " + version)
+		}
 		return nil
 	case "help", "-h", "--help":
 		fmt.Println("usage: copyquay <serve|agent|version>")
