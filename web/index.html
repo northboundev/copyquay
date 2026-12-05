@@ -33,18 +33,23 @@
         <h2 data-word="devices"></h2>
         <ul class="devices" data-devices></ul>
       </section>
-      <button type="button" class="nav-item theme-toggle" data-theme-toggle>
-        <svg class="icon" aria-hidden="true"><use href="/icons/ui.svg#sun"/></svg>
-        <span data-theme-label></span>
+      <button type="button" class="nav-item settings-toggle" data-settings aria-haspopup="dialog" aria-controls="settings-sheet">
+        <svg class="icon" aria-hidden="true"><use href="/icons/ui.svg#settings"/></svg>
+        <span data-word="settings"></span>
       </button>
     </aside>
 
     <div class="content">
       <header class="top">
         <span class="brand"><img src="/icons/mark.svg" alt="" width="24" height="24">Copyquay</span>
-        <button type="button" id="devices-button" class="status-button" aria-haspopup="dialog">
-          <span class="dot" id="status-dot"></span><span id="status-text"></span>
-        </button>
+        <div class="top-actions">
+          <button type="button" id="devices-button" class="status-button" data-label="devices" aria-haspopup="dialog" aria-controls="devices-sheet">
+            <span class="dot" id="status-dot"></span><span id="status-text"></span>
+          </button>
+          <button type="button" class="icon-button settings-toggle" data-settings data-label="settings" aria-haspopup="dialog" aria-controls="settings-sheet">
+            <svg class="icon" aria-hidden="true"><use href="/icons/ui.svg#settings"/></svg>
+          </button>
+        </div>
       </header>
       <p id="offline" class="offline" role="status" hidden>
         <svg class="icon" aria-hidden="true"><use href="/icons/ui.svg#offline"/></svg>
@@ -63,6 +68,11 @@
             <svg class="icon" aria-hidden="true"><use href="/icons/ui.svg#upload"/></svg>
             <span data-word="send"></span>
           </button>
+        </div>
+
+        <div id="pause-banner" class="pause-banner" hidden>
+          <span id="pause-remaining"></span>
+          <button type="button" class="button secondary" data-resume data-word="resume"></button>
         </div>
 
         <section id="hero" class="hero" data-label="latest" tabindex="-1" aria-busy="true"></section>
@@ -102,10 +112,56 @@
     </div>
     <ul class="devices" data-devices></ul>
     <p class="sheet-note" data-word="devicesNote"></p>
-    <button type="button" class="sheet-row" data-theme-toggle>
-      <svg class="icon" aria-hidden="true"><use href="/icons/ui.svg#sun"/></svg>
-      <span data-theme-label></span>
-    </button>
+  </dialog>
+
+  <dialog id="settings-sheet" class="sheet settings-sheet" aria-labelledby="settings-title">
+    <div class="sheet-head">
+      <h2 id="settings-title" data-word="settings"></h2>
+      <button type="button" class="icon-button" data-close data-label="close" autofocus>
+        <svg class="icon" aria-hidden="true"><use href="/icons/ui.svg#close"/></svg>
+      </button>
+    </div>
+
+    <section class="settings-group" aria-labelledby="appearance-title">
+      <h3 id="appearance-title" data-word="appearance"></h3>
+      <div class="theme-options" role="radiogroup" aria-labelledby="appearance-title">
+        <label><input class="sr-only" type="radio" name="theme" value="system" checked><span data-word="system"></span></label>
+        <label><input class="sr-only" type="radio" name="theme" value="light"><span data-word="light"></span></label>
+        <label><input class="sr-only" type="radio" name="theme" value="dark"><span data-word="dark"></span></label>
+      </div>
+    </section>
+
+    <section class="settings-group" aria-labelledby="pause-title">
+      <h3 id="pause-title" data-word="pauseSync"></h3>
+      <p class="settings-note" data-word="pauseHelp"></p>
+      <div class="pause-controls">
+        <div id="pause-options" class="pause-options" role="group" aria-labelledby="pause-title" hidden>
+          <button type="button" class="button secondary" data-pause="15" data-word="pause15"></button>
+          <button type="button" class="button secondary" data-pause="60" data-word="pause60"></button>
+          <button type="button" class="button secondary" data-pause="480" data-word="pause480"></button>
+        </div>
+        <div id="pause-active" class="pause-active" hidden>
+          <span id="pause-until"></span>
+          <button type="button" class="button secondary" data-resume data-word="resume"></button>
+        </div>
+        <p id="pause-status" class="settings-note" role="status" data-word="loading"></p>
+      </div>
+      <p id="pause-error" class="settings-error" role="alert"></p>
+    </section>
+
+    <details class="settings-group settings-devices">
+      <summary data-word="devices"></summary>
+      <ul class="devices" data-devices></ul>
+      <p class="settings-note" data-word="devicesNote"></p>
+    </details>
+
+    <section class="settings-group" aria-labelledby="shortcuts-title">
+      <h3 id="shortcuts-title" data-word="shortcuts"></h3>
+      <a class="shortcuts-link" href="https://github.com/northboundev/copyquay/blob/main/docs/shortcuts.md" target="_blank" rel="noopener">
+        <span data-word="shortcutsGuide"></span>
+        <svg class="icon" aria-hidden="true"><use href="/icons/ui.svg#open"/></svg>
+      </a>
+    </section>
   </dialog>
 
   <dialog id="clip-sheet" class="sheet" tabindex="-1" aria-labelledby="clip-sheet-title">

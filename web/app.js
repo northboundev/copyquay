@@ -15,6 +15,14 @@ const pasteInput = byId('paste-input');
 const pasteImage = byId('paste-image');
 const clipSheet = byId('clip-sheet');
 const devicesSheet = byId('devices-sheet');
+const settingsSheet = byId('settings-sheet');
+const pauseBanner = byId('pause-banner');
+const pauseOptions = byId('pause-options');
+const pauseActive = byId('pause-active');
+const pauseStatus = byId('pause-status');
+const pauseError = byId('pause-error');
+const pauseButtons = all('[data-pause], [data-resume]');
+const themeOptions = all('input[name="theme"]');
 const narrow = matchMedia('(max-width: 899px)');
 const wide = matchMedia('(min-width: 1100px)');
 const dark = matchMedia('(prefers-color-scheme: dark)');
@@ -25,6 +33,8 @@ const statusMessages = {
   400: t.badInput, 403: t.forbidden, 404: t.missing, 409: t.pinLimit,
   413: t.tooLarge, 415: t.badInput, 429: t.rateLimit, 507: t.storageFull,
 };
+const pauseTime = new Intl.DateTimeFormat(language, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+const minute = 60_000;
 const COPIED_FOR = 1600;
 
 let clips = [];
@@ -41,6 +51,10 @@ let previousItems = [];
 let copied = { id: undefined, until: 0 };
 let stagedImage;
 let sending = false;
+let pausedUntil;
+let pauseTimer;
+let changingPause = false;
+let pauseReadFailed = false;
 const messageTimers = new Map();
 
 document.documentElement.lang = language;
@@ -505,7 +519,9 @@ function render({ incoming = false } = {}) {
 function renderDevices() {
   const online = devices.filter(device => device.online).length;
   byId('status-dot').classList.toggle('off', offline || online === 0);
-  byId('status-text').textContent = offline ? t.offlineDevice : devices.length ? t.onlineCount(online, devices.length) : '';
+  const statusText = offline ? t.offlineDevice : devices.length ? t.onlineCount(online, devices.length) : '';
+  byId('status-text').textContent = statusText;
+  byId('devices-button').setAttribute('aria-label', statusText ? `${t.devices} · ${statusText}` : t.devices);
   const sorted = [...devices].sort((a, b) => Number(b.isSelf) - Number(a.isSelf) || Number(b.online) - Number(a.online) || a.name.localeCompare(b.name));
   for (const list of all('[data-devices]')) {
     list.replaceChildren(...sorted.map(device => {
@@ -566,10 +582,28 @@ const refreshIdentity = coalesce(async () => {
   if (loaded) render();
 });
 
+const refreshPause = coalesce(async () => {
+  let state;
+  try {
+    state = await (await api('/api/pause')).json();
+  } catch (error) {
+    pauseReadFailed = true;
+    renderPause();
+    throw error;
+  }
+  pauseReadFailed = false;
+  const wasPaused = !pauseBanner.hidden;
+  pausedUntil = Date.parse(state.pausedUntil) || 0;
+  renderPause();
+  if (wasPaused && pauseBanner.hidden) announce(t.pauseResumed);
+  if (!wasPaused && !pauseBanner.hidden) announce(t.pausedUntil(pauseTime.format(pausedUntil)));
+});
+
 function setOffline(value) {
   offline = value;
   byId('offline').hidden = !value;
   renderDevices();
+  renderPause();
   if (!loaded) render();
 }
 
@@ -747,14 +781,58 @@ function closeSearch() {
 
 /* Theme */
 
-function effectiveTheme() {
-  return document.documentElement.dataset.theme || (dark.matches ? 'dark' : 'light');
+function renderPause() {
+  clearTimeout(pauseTimer);
+  const remaining = pausedUntil - Date.now();
+  const active = remaining > 0;
+  const known = pausedUntil !== undefined;
+  const focused = document.activeElement;
+  pauseOptions.hidden = !known || active;
+  pauseActive.hidden = pauseBanner.hidden = !active;
+  pauseStatus.hidden = known;
+  pauseStatus.textContent = offline || pauseReadFailed ? t.pauseUnavailable : t.loading;
+  for (const control of pauseButtons) {
+    control.setAttribute('aria-disabled', String(offline || changingPause));
+  }
+  if (active) {
+    const minutes = Math.ceil(remaining / minute);
+    const duration = remaining >= minute ? t.pauseDuration(Math.floor(minutes / 60), minutes % 60) : t.pauseUnderMinute;
+    byId('pause-until').textContent = t.pausedUntil(pauseTime.format(pausedUntil));
+    byId('pause-remaining').textContent = t.pauseRemaining(duration);
+    pauseTimer = setTimeout(renderPause, remaining % minute + 1);
+    if (pauseOptions.contains(focused)) pauseActive.querySelector('button').focus();
+  } else if (pauseActive.contains(focused)) {
+    pauseOptions.querySelector('button').focus();
+  } else if (pauseBanner.contains(focused)) {
+    Array.from(all('[data-settings]')).find(el => el.getClientRects().length)?.focus();
+  }
+}
+
+async function changePause(minutes) {
+  if (changingPause || offline) return;
+  changingPause = true;
+  pauseError.textContent = '';
+  renderPause();
+  try {
+    await api('/api/pause', minutes ? {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ minutes }),
+    } : { method: 'DELETE' });
+    await refreshPause();
+  } catch (error) {
+    if (settingsSheet.open) pauseError.textContent = error.message;
+    else report(error);
+  } finally {
+    changingPause = false;
+    renderPause();
+  }
 }
 
 function updateTheme() {
-  const current = effectiveTheme();
-  for (const el of all('[data-theme-label]')) el.textContent = current === 'dark' ? t.lightTheme : t.darkTheme;
-  for (const use of all('[data-theme-toggle] use')) use.setAttribute('href', '/icons/ui.svg#' + (current === 'dark' ? 'sun' : 'moon'));
+  const theme = document.documentElement.dataset.theme;
+  const current = theme || (dark.matches ? 'dark' : 'light');
+  for (const option of themeOptions) option.checked = option.value === (theme || 'system');
   document.querySelector('meta[name=theme-color]').content = current === 'dark' ? '#141415' : '#fafafa';
 }
 
@@ -765,11 +843,12 @@ try {
   // Private browsing may disable storage.
 }
 updateTheme();
-for (const el of all('[data-theme-toggle]')) {
-  el.addEventListener('click', () => {
-    const next = effectiveTheme() === 'dark' ? 'light' : 'dark';
-    document.documentElement.dataset.theme = next;
-    try { localStorage.setItem('copyquay-theme', next); } catch { /* Keep it for this page. */ }
+for (const option of themeOptions) {
+  option.addEventListener('change', () => {
+    const theme = option.value;
+    if (theme === 'system') delete document.documentElement.dataset.theme;
+    else document.documentElement.dataset.theme = theme;
+    try { localStorage.setItem('copyquay-theme', theme); } catch { /* Keep it for this page. */ }
     updateTheme();
   });
 }
@@ -834,7 +913,18 @@ byId('devices-button').addEventListener('click', () => {
   devicesSheet.showModal();
   devicesSheet.focus();
 });
-for (const dialog of [devicesSheet, clipSheet, pasteDialog]) {
+for (const el of all('[data-settings]')) {
+  el.addEventListener('click', () => {
+    pauseError.textContent = '';
+    settingsSheet.showModal();
+    void refreshPause();
+  });
+}
+for (const action of pauseButtons) {
+  action.addEventListener('click', () => void changePause(Number(action.dataset.pause)));
+}
+
+for (const dialog of [devicesSheet, settingsSheet, clipSheet, pasteDialog]) {
   // A tap on the dimmed backdrop closes the sheet.
   let downOutside = false;
   const outside = event => {
@@ -920,10 +1010,12 @@ stream.onopen = () => {
   void refreshIdentity();
   void refreshClips();
   void refreshDevices();
+  void refreshPause();
 };
 stream.onerror = () => setOffline(true);
 for (const event of ['clip', 'pin', 'delete']) stream.addEventListener(event, refreshClips);
 stream.addEventListener('devices', refreshDevices);
+stream.addEventListener('pause', refreshPause);
 window.addEventListener('offline', () => setOffline(true));
 setInterval(() => {
   for (const label of all('[data-created]')) label.textContent = ago(label.dataset.created);
@@ -933,6 +1025,7 @@ render();
 void refreshIdentity();
 void refreshClips();
 void refreshDevices();
+void refreshPause();
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('/sw.js').catch(() => { /* The live app keeps working. */ });
 }

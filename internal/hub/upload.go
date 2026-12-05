@@ -6,6 +6,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/northboundev/copyquay/internal/clip"
@@ -140,17 +141,33 @@ func (h *Hub) readForm(w http.ResponseWriter, r *http.Request, share bool) (uplo
 	if !share {
 		return upload{}, errInput
 	}
-	text := fields["text"]
-	if url := fields["url"]; url != "" && url != text {
+	return sharedText(fields["text"], fields["url"], fields["title"])
+}
+
+func sharedText(text, link, title string) (upload, error) {
+	if link != "" && link != text {
 		if text != "" {
 			text += "\n"
 		}
-		text += url
+		text += link
 	}
 	if text == "" {
-		text = fields["title"]
+		text = title
 	}
 	return textUpload(text)
+}
+
+func readTextForm(r *http.Request) (upload, error) {
+	// Percent encoding can use three bytes for each byte of a text clip.
+	body, err := readLimited(r.Body, 3*clip.MaxText+4096)
+	if err != nil {
+		return upload{}, err
+	}
+	values, err := url.ParseQuery(string(body))
+	if err != nil {
+		return upload{}, err
+	}
+	return sharedText(values.Get("text"), values.Get("url"), values.Get("title"))
 }
 
 func (h *Hub) post(w http.ResponseWriter, r *http.Request) {
@@ -178,7 +195,14 @@ func (h *Hub) post(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Hub) share(w http.ResponseWriter, r *http.Request) {
-	input, err := h.readForm(w, r, true)
+	mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	var input upload
+	var err error
+	if mediaType == "application/x-www-form-urlencoded" {
+		input, err = readTextForm(r)
+	} else {
+		input, err = h.readForm(w, r, true)
+	}
 	if err == nil {
 		_, err = h.add(r, input.kind, input.mime, input.data)
 	}

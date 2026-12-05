@@ -38,6 +38,8 @@ The full step-by-step guide is in [docs/install.md](docs/install.md) ([en españ
 3. On each computer, run `copyquay agent --hub <that URL>`.
 4. On each phone or tablet, open the URL with Tailscale connected and add it to the home screen.
 
+On iPhone and iPad, set up [Copyquay shortcuts](docs/shortcuts.md) ([en español](docs/shortcuts.es.md)) to send and copy clips.
+
 The hub keeps 50 unpinned clips for 24 hours by default (`--max-clips`, `--ttl`). Text is limited to 1 MiB and PNG, JPEG or WebP images to 10 MiB (`--max-image`).
 
 To share the hub with other people, or to restrict it further with a tailnet grant, see [Restrict who can use it](docs/install.md#9-restrict-who-can-use-it).
@@ -48,7 +50,7 @@ Security details and how to report a vulnerability are in [SECURITY.md](SECURITY
 
 | Project | Desktop | Mobile | Network and storage |
 | --- | --- | --- | --- |
-| Copyquay | Automatic text sync | Installable web app with manual text and image sharing | Tailscale-only, self-hosted hub with in-memory history |
+| Copyquay | Automatic text sync | Installable web app and iOS Shortcuts for manual text and image sharing | Tailscale-only, self-hosted hub with in-memory history |
 | [SyncClipboard](https://github.com/Jeric-X/SyncClipboard/blob/master/README_EN.md) | Text, images, files, and history | Android client and iOS Shortcuts | Self-hosted server or compatible storage |
 | [UniClipboard](https://github.com/UniClipboard/UniClipboard) | Text, images, and files | Android and iOS companion apps | Peer-to-peer desktop sync with mobile connection options |
 | [Taildrop](https://tailscale.com/docs/features/taildrop) | Manual file transfers | Native Tailscale file sharing | Transfers between your own Tailscale devices |
@@ -70,7 +72,6 @@ Open `http://127.0.0.1:7477`. For API tests, set `X-Dev-Node` to a synthetic dev
 ## Roadmap
 
 - Native Android Quick Settings tile
-- iOS Shortcut
 - Image sync in the desktop agent
 - Encrypted persistence
 

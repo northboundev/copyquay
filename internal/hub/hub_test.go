@@ -13,6 +13,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -654,5 +655,188 @@ func TestEventStreamReauthenticates(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+func TestPauseAPI(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHub(fakeNetwork{id: alpha}, nil, 4096)
+		check := func(w *httptest.ResponseRecorder, want string) {
+			t.Helper()
+			expectStatus(t, w, http.StatusOK)
+			if got := strings.TrimSpace(w.Body.String()); got != want {
+				t.Fatalf("pause state = %s, want %s", got, want)
+			}
+		}
+		const active = `{"pausedUntil":null}`
+		check(request(h, "GET", "/api/pause", "", nil), active)
+		for _, invalid := range []string{
+			`{}`, `{"minutes":0}`, `{"minutes":1441}`, `{"minutes":-1}`,
+			`{"minutes":1.5}`, `{"minutes":"15"}`, `{"minutes":null}`, `{"minutes":1}{}`,
+		} {
+			expectStatus(t, request(h, "PUT", "/api/pause", "application/json", strings.NewReader(invalid)), http.StatusBadRequest)
+		}
+		large := `{"minutes":1}` + strings.Repeat(" ", 1024)
+		expectStatus(t, request(h, "PUT", "/api/pause", "application/json", strings.NewReader(large)), http.StatusRequestEntityTooLarge)
+		expectStatus(t, request(h, "PUT", "/api/pause", "text/plain", strings.NewReader(`{"minutes":1}`)), http.StatusUnsupportedMediaType)
+
+		want := fmt.Sprintf(`{"pausedUntil":%q}`, time.Now().UTC().Add(24*time.Hour).Format(time.RFC3339))
+		check(request(h, "PUT", "/api/pause", "application/json", strings.NewReader(`{"minutes":1440}`)), want)
+		expectStatus(t, request(h, "DELETE", "/api/pause", "application/json", strings.NewReader("{}")), http.StatusBadRequest)
+		check(request(h, "GET", "/api/pause", "", nil), want)
+		expectStatus(t, request(h, "POST", "/api/clips", "application/json", strings.NewReader(`{"kind":"text","text":"manual send"}`)), http.StatusCreated)
+		check(request(h, "DELETE", "/api/pause", "", nil), active)
+		check(request(h, "GET", "/api/pause", "", nil), active)
+	})
+
+	h := newHub(fakeNetwork{id: Identity{Source: clip.Source{Node: "guest"}}}, nil, 4096)
+	for _, method := range []string{"GET", "PUT", "DELETE"} {
+		expectStatus(t, request(h, method, "/api/pause", "", nil), http.StatusForbidden)
+	}
+	h = newHub(fakeNetwork{id: alpha}, nil, 4096)
+	for _, method := range []string{"PUT", "DELETE"} {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(method, "/api/pause", strings.NewReader(`{"minutes":1}`))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Sec-Fetch-Site", "cross-site")
+		h.ServeHTTP(w, r)
+		expectStatus(t, w, http.StatusForbidden)
+	}
+}
+
+func TestPauseEvents(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHub(fakeNetwork{id: alpha}, nil, 4096)
+		r := httptest.NewRequest("GET", "/api/events", nil)
+		ctx, cancel := context.WithCancel(r.Context())
+		defer cancel()
+		w := httptest.NewRecorder()
+		go h.ServeHTTP(w, r.WithContext(ctx))
+		synctest.Wait()
+
+		put := func(minutes int) string {
+			t.Helper()
+			body := fmt.Sprintf(`{"minutes":%d}`, minutes)
+			res := request(h, "PUT", "/api/pause", "application/json", strings.NewReader(body))
+			expectStatus(t, res, http.StatusOK)
+			return strings.TrimSpace(res.Body.String())
+		}
+		first := put(1)
+		time.Sleep(30 * time.Second)
+		second := put(1)
+		time.Sleep(30 * time.Second)
+		synctest.Wait()
+		const resumed = `event: pause` + "\n" + `data: {"pausedUntil":null}` + "\n\n"
+		if strings.Contains(w.Body.String(), resumed) {
+			t.Fatal("the replaced timer resumed sync early")
+		}
+		time.Sleep(30 * time.Second)
+		synctest.Wait()
+		third := put(1)
+		expectStatus(t, request(h, "DELETE", "/api/pause", "", nil), http.StatusOK)
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		var got []string
+		for block := range strings.SplitSeq(w.Body.String(), "\n\n") {
+			if strings.HasPrefix(block, "event: pause\ndata: ") {
+				got = append(got, strings.TrimPrefix(block, "event: pause\ndata: "))
+			}
+		}
+		want := []string{first, second, `{"pausedUntil":null}`, third, `{"pausedUntil":null}`}
+		if !slices.Equal(got, want) {
+			t.Fatalf("pause events = %v, want %v", got, want)
+		}
+	})
+}
+
+func TestLatestClipAndShortcuts(t *testing.T) {
+	const latest = "/api/clips/latest"
+	h := newHub(fakeNetwork{id: alpha}, nil, 4096)
+	w := request(h, "GET", latest, "", nil)
+	expectStatus(t, w, http.StatusNoContent)
+	if w.Body.Len() != 0 || w.Header().Get("X-Copyquay-Clip-Id") != "" {
+		t.Fatal("empty history returned clip data")
+	}
+	expectStatus(t, request(newHub(fakeNetwork{}, nil, 4096), "GET", latest, "", nil), http.StatusForbidden)
+
+	// A native client has neither Origin nor Sec-Fetch-Site.
+	w = request(h, "POST", "/api/clips", "application/json", strings.NewReader(`{"kind":"text","text":"Test: café\n"}`))
+	expectStatus(t, w, http.StatusCreated)
+	item := decode[clip.Clip](t, w)
+	w = request(h, "GET", latest, "", nil)
+	expectStatus(t, w, http.StatusOK)
+	if w.Body.String() != item.Text || w.Header().Get("Content-Type") != "text/plain; charset=utf-8" ||
+		w.Header().Get("X-Copyquay-Clip-Id") != item.ID {
+		t.Fatal("latest text or its headers did not match the stored clip")
+	}
+	head := request(h, "HEAD", latest, "", nil)
+	expectStatus(t, head, http.StatusOK)
+	if head.Body.Len() != 0 || head.Header().Get("X-Copyquay-Clip-Id") != item.ID ||
+		head.Header().Get("ETag") != w.Header().Get("ETag") {
+		t.Fatal("HEAD did not identify the text clip")
+	}
+	get := func(tag string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest("GET", latest, nil)
+		r.Header.Set("If-Match", tag)
+		h.ServeHTTP(w, r)
+		return w
+	}
+	expectStatus(t, get(head.Header().Get("ETag")), http.StatusOK)
+
+	var imageBytes bytes.Buffer
+	if err := png.Encode(&imageBytes, image.NewRGBA(image.Rect(0, 0, 2, 2))); err != nil {
+		t.Fatal(err)
+	}
+	var body bytes.Buffer
+	form := multipart.NewWriter(&body)
+	part, err := form.CreateFormFile("file", "test.png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := part.Write(imageBytes.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	if err := form.Close(); err != nil {
+		t.Fatal(err)
+	}
+	expectStatus(t, request(h, "POST", "/share", form.FormDataContentType(), bytes.NewReader(body.Bytes())), http.StatusSeeOther)
+	expectStatus(t, get(head.Header().Get("ETag")), http.StatusPreconditionFailed)
+	w = request(h, "GET", latest, "", nil)
+	expectStatus(t, w, http.StatusOK)
+	id := w.Header().Get("X-Copyquay-Clip-Id")
+	if id == "" || id == item.ID || w.Header().Get("Content-Type") != "image/png" || !bytes.Equal(w.Body.Bytes(), imageBytes.Bytes()) {
+		t.Fatal("latest image or its headers did not match the uploaded file")
+	}
+	ack := "/api/clips/" + id + "/ack"
+	w = request(h, "POST", ack, "", nil)
+	expectStatus(t, w, http.StatusOK)
+	if c := decode[clip.Clip](t, w); c.ID != id || !slices.Equal(c.Delivered, []string{alpha.Node}) {
+		t.Fatal("the shortcut's acknowledgement was not recorded")
+	}
+
+	textForm := "text=https%3A%2F%2Fexample.test%2F%3Fx%3D%2520"
+	expectStatus(t, request(h, "POST", "/share", "application/x-www-form-urlencoded", strings.NewReader(textForm)), http.StatusSeeOther)
+	if got := request(h, "GET", latest, "", nil).Body.String(); got != "https://example.test/?x=%20" {
+		t.Fatalf("shared URL = %q", got)
+	}
+	expectStatus(t, request(h, "POST", "/share", "application/x-www-form-urlencoded",
+		strings.NewReader("text="+strings.Repeat("x", clip.MaxText+1))), http.StatusRequestEntityTooLarge)
+
+	for _, test := range []struct {
+		path, contentType string
+		body              io.Reader
+	}{
+		{"/api/clips", "application/json", strings.NewReader(`{"kind":"text","text":"cross-origin"}`)},
+		{"/share", form.FormDataContentType(), bytes.NewReader(body.Bytes())},
+		{ack, "", nil},
+	} {
+		w = httptest.NewRecorder()
+		r := httptest.NewRequest("POST", "https://copyquay.example.test"+test.path, test.body)
+		r.Header.Set("Content-Type", test.contentType)
+		r.Header.Set("Origin", "https://other.example.test")
+		r.Header.Set("Sec-Fetch-Site", "cross-site")
+		h.ServeHTTP(w, r)
+		expectStatus(t, w, http.StatusForbidden)
 	}
 }

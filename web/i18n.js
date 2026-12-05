@@ -31,7 +31,15 @@ const en = {
   image: 'Image', me: 'you', you: 'This device', online: 'Online', offlineDevice: 'Offline',
   onlineCount: (n, total) => `${n} of ${total} online`,
   devicesNote: 'Devices in your tailnet, as Tailscale reports them',
-  lightTheme: 'Light theme', darkTheme: 'Dark theme',
+  settings: 'Settings', appearance: 'Appearance', system: 'System', light: 'Light', dark: 'Dark',
+  pauseSync: 'Pause sync', pauseHelp: 'Pauses automatic sync on desktop agents. You can still send clips manually.',
+  pause15: '15 min', pause60: '1 h', pause480: '8 h', resume: 'Resume',
+  pausedUntil: time => `Paused until ${time}`,
+  pauseRemaining: duration => `Sync paused · ${duration} left`,
+  pauseDuration: (hours, minutes) => [hours && `${hours} h`, minutes && `${minutes} min`].filter(Boolean).join(' '),
+  pauseUnderMinute: 'less than 1 min',
+  pauseUnavailable: 'Pause status unavailable', pauseResumed: 'Automatic sync resumed',
+  shortcuts: 'iPhone & iPad Shortcuts', shortcutsGuide: 'Set up the shortcuts on GitHub',
 };
 const es = {
   history: 'Historial', pinned: 'Fijados', all: 'Todo', devices: 'Dispositivos', clips: 'Historial del portapapeles',
@@ -66,7 +74,15 @@ const es = {
   image: 'Imagen', me: 'tú', you: 'Este dispositivo', online: 'En línea', offlineDevice: 'Sin conexión',
   onlineCount: (n, total) => `${n} de ${total} en línea`,
   devicesNote: 'Equipos de tu tailnet, según Tailscale',
-  lightTheme: 'Tema claro', darkTheme: 'Tema oscuro',
+  settings: 'Ajustes', appearance: 'Aspecto', system: 'Sistema', light: 'Claro', dark: 'Oscuro',
+  pauseSync: 'Pausar sincronización', pauseHelp: 'Pausa la sincronización automática en los agentes de escritorio. Puedes seguir enviando recortes manualmente.',
+  pause15: '15 min', pause60: '1 h', pause480: '8 h', resume: 'Reanudar',
+  pausedUntil: time => `En pausa hasta las ${time}`,
+  pauseRemaining: duration => `Sincronización en pausa · Quedan ${duration}`,
+  pauseDuration: (hours, minutes) => [hours && `${hours} h`, minutes && `${minutes} min`].filter(Boolean).join(' '),
+  pauseUnderMinute: 'menos de 1 min',
+  pauseUnavailable: 'Estado de pausa no disponible', pauseResumed: 'Sincronización automática reanudada',
+  shortcuts: 'Atajos para iPhone y iPad', shortcutsGuide: 'Configurar los atajos en GitHub',
 };
 
 export const language = navigator.language.toLowerCase().startsWith('es') ? 'es' : 'en';

@@ -2,6 +2,7 @@
 package hub
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -31,16 +32,19 @@ type Config struct {
 }
 
 type Hub struct {
-	network   Network
-	store     *clip.Store
-	config    Config
-	uploads   chan struct{}
-	events    events
-	mutations sync.Mutex // publish mutations in store order
-	activity  sync.Mutex
-	seen      map[string]nodeActivity
-	handler   http.Handler
-	origins   http.CrossOriginProtection
+	network     Network
+	store       *clip.Store
+	config      Config
+	uploads     chan struct{}
+	events      events
+	mutations   sync.Mutex // publish mutations in store order
+	activity    sync.Mutex
+	seen        map[string]nodeActivity
+	handler     http.Handler
+	origins     http.CrossOriginProtection
+	pauseMu     sync.Mutex
+	pausedUntil time.Time
+	pauseTimer  *time.Timer
 }
 
 func New(network Network, store *clip.Store, config Config, shell http.Handler) *Hub {
@@ -55,6 +59,7 @@ func New(network Network, store *clip.Store, config Config, shell http.Handler) 
 		writeJSON(w, http.StatusOK, identity(r).Source)
 	})
 	mux.HandleFunc("GET /api/clips", h.list)
+	mux.HandleFunc("GET /api/clips/latest", h.latest)
 	mux.HandleFunc("POST /api/clips", h.limitUploads(h.post))
 	mux.HandleFunc("GET /api/clips/{id}/blob", h.blob)
 	mux.HandleFunc("POST /api/clips/{id}/pin", withoutBody(h.pin))
@@ -63,6 +68,9 @@ func New(network Network, store *clip.Store, config Config, shell http.Handler) 
 	mux.HandleFunc("POST /api/clips/{id}/ack", withoutBody(h.ack))
 	mux.HandleFunc("GET /api/devices", h.devices)
 	mux.HandleFunc("GET /api/events", h.streamEvents)
+	mux.HandleFunc("GET /api/pause", h.getPause)
+	mux.HandleFunc("PUT /api/pause", h.putPause)
+	mux.HandleFunc("DELETE /api/pause", withoutBody(h.deletePause))
 	mux.HandleFunc("POST /share", h.limitUploads(h.share))
 	mux.Handle("GET /", shell)
 	h.handler = mux
@@ -202,6 +210,49 @@ func (h *Hub) add(r *http.Request, kind, mime string, data []byte) (clip.Clip, e
 		h.events.publish("clip", c)
 	}
 	return c, err
+}
+
+// latestContent selects the clip and its bytes together. Blob returns immutable
+// data, so the response can be written after releasing the mutation lock.
+func (h *Hub) latestContent() (id, mime string, body io.ReadSeeker) {
+	h.mutations.Lock()
+	defer h.mutations.Unlock()
+	for {
+		items := h.store.List(1)
+		if len(items) == 0 {
+			return "", "", nil
+		}
+		item := items[0]
+		switch item.Kind {
+		case "text":
+			return item.ID, "text/plain; charset=utf-8", strings.NewReader(item.Text)
+		case "image":
+			if data, mime, ok := h.store.Blob(item.ID); ok {
+				return item.ID, mime, bytes.NewReader(data)
+			}
+		default:
+			return "", "", nil
+		}
+		// An image can cross its TTL between List and Blob. Try the next live clip.
+	}
+}
+
+func (h *Hub) latest(w http.ResponseWriter, r *http.Request) {
+	id, mime, body := h.latestContent()
+	if body == nil {
+		if r.Header.Get("If-Match") != "" {
+			w.WriteHeader(http.StatusPreconditionFailed)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	w.Header().Set("Content-Type", mime)
+	w.Header().Set("X-Copyquay-Clip-Id", id)
+	// Shortcuts reads the ID with HEAD before GET. If-Match keeps those
+	// requests tied to the same clip even while other devices are sending.
+	w.Header().Set("ETag", strconv.Quote(id))
+	http.ServeContent(w, r, "", time.Time{}, body)
 }
 
 func (h *Hub) blob(w http.ResponseWriter, r *http.Request) {
