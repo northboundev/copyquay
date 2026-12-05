@@ -20,7 +20,7 @@ This guide takes you from nothing to a clipboard shared between your computers a
 12. [Troubleshooting](#12-troubleshooting)
 13. [Uninstall](#13-uninstall)
 
-> **Before you start: passwords.** The agent syncs everything you copy as text, passwords included. A password you copy on one computer appears in the history for 24 hours and lands in the clipboard of your other computers, and your password manager's auto-clear doesn't reach them. Prefer your password manager's autofill, or delete the clip from the history after using it.
+> **Before you start: passwords.** The agent skips clipboard content marked as sensitive where the desktop exposes that marker, and it excludes common password managers when it can identify the focused app. A password copied without either safeguard can still reach the history and your other computers. Prefer your password manager's autofill.
 
 ## 1. How the pieces fit
 
@@ -249,7 +249,14 @@ Do this on every Mac, Windows or Linux computer that should sync automatically. 
 
 3. Copy some text. It appears at the top of the web app within a second or two. Copy something on another device, and it is ready to paste here.
 
-The agent syncs text. Images go through the web app for now.
+The agent syncs text and PNG or JPEG images. When an app offers text and a picture together, as spreadsheets, word processors and file managers do, the agent sends the text. It sends the picture only when there is no text or the text is just the image's web address or file name. It pastes incoming images as PNG and converts native clipboard bitmaps to PNG on macOS and Windows. Images can be up to 40 megapixels and 16,384 pixels per side. The agent accepts up to 10 MiB per image, and a hub configured with a smaller limit can reject an upload. WebP images sent from the web app stay in the history, but the agent doesn't paste them.
+
+- **macOS and Windows** use the system clipboard and need no extra tools.
+- **Linux** needs `wl-clipboard` on Wayland or `xclip` on X11 for images. X11 also needs `xprop` to identify the focused app, usually provided by the `x11-utils` package on Debian and Ubuntu.
+
+The agent never sends content that the copying app marks as sensitive: the concealed or transient pasteboard types on macOS, the clipboard history and cloud clipboard exclusions on Windows, and KDE's password manager hint on Linux. By default, it also skips copies made while a common password manager such as 1Password, Bitwarden, KeePass, KeePassXC, Dashlane, Proton Pass, Keychain Access or Enpass is focused. It checks the focused app on every poll and around each read, so a copy made just before switching away is skipped too. An app that copies without being focused can't be detected. Add `--ignore-app NAME` to exclude other apps. Repeat it or pass a comma-separated list such as `--ignore-app "Private Notes,ExampleVault"`. Names are matched case-insensitively against the app name or bundle ID on macOS, the executable name on Windows, or `WM_CLASS` on X11. Use `--no-default-ignores` to disable the built-in list. App exclusions are unavailable on Wayland, which doesn't tell the agent which app is focused.
+
+When the hub pauses syncing, the agent stops sending local changes and applying incoming clips until the hub reports that the pause is over, either over its live connection or when the agent asks again at the scheduled end. The computer's own clock never ends a pause. Anything copied during the pause stays on this computer, because on resume the agent takes the current clipboard as its starting point. The same applies when the agent loses its connection to the hub: whatever you copy while it is disconnected, and any change still waiting to upload when the connection drops, is not sent after it reconnects. Copy it again to send it. On reconnecting, the agent still pastes the hub's newest clip if it hasn't received it yet. A failed upload is retried for about half a minute and then dropped.
 
 To sync in only one direction, add `--send-only` (this computer sends but never receives) or `--receive-only` (it receives but never sends).
 

@@ -20,7 +20,7 @@ Esta guía te lleva de cero a tener un portapapeles compartido entre tus ordenad
 12. [Problemas frecuentes](#12-problemas-frecuentes)
 13. [Desinstalar](#13-desinstalar)
 
-> **Antes de empezar: contraseñas.** El agente sincroniza todo lo que copias como texto, contraseñas incluidas. Una contraseña copiada en un ordenador aparece en el historial durante 24 horas y llega al portapapeles de tus otros ordenadores, y el borrado automático de tu gestor de contraseñas no llega a ellos. Usa mejor el autorrelleno del gestor, o borra el recorte del historial después de usarlo.
+> **Antes de empezar: contraseñas.** El agente omite el contenido marcado como sensible cuando el escritorio expone esa marca y excluye los gestores de contraseñas habituales cuando puede identificar la aplicación activa. Una contraseña copiada sin esas protecciones puede llegar al historial y a tus otros ordenadores. Usa mejor el autorrelleno del gestor.
 
 ## 1. Cómo encajan las piezas
 
@@ -249,7 +249,14 @@ Hazlo en cada ordenador con macOS, Windows o Linux que quieras sincronizar autom
 
 3. Copia un texto. Aparece arriba del todo en la app web en un segundo o dos. Copia algo en otro dispositivo y ya lo puedes pegar aquí.
 
-El agente sincroniza texto. Las imágenes, de momento, van por la app web.
+El agente sincroniza texto e imágenes PNG o JPEG. Cuando una aplicación ofrece a la vez texto y una imagen, como hacen las hojas de cálculo, los procesadores de texto y los gestores de archivos, el agente envía el texto. Solo envía la imagen si no hay texto o si el texto es únicamente la dirección web o el nombre de archivo de la imagen. Escribe las imágenes recibidas como PNG en el portapapeles y convierte a PNG los mapas de bits nativos de macOS y Windows. Las imágenes pueden tener hasta 40 megapíxeles y 16.384 píxeles por lado. El agente admite hasta 10 MiB por imagen y un servidor configurado con un límite inferior puede rechazar el envío. Las imágenes WebP enviadas desde la app web se quedan en el historial, pero el agente no las pega.
+
+- **macOS y Windows** usan el portapapeles del sistema y no requieren herramientas adicionales.
+- **Linux** necesita `wl-clipboard` en Wayland o `xclip` en X11 para las imágenes. X11 también necesita `xprop` para identificar la aplicación activa, que suele venir en el paquete `x11-utils` en Debian y Ubuntu.
+
+El agente nunca envía el contenido que la aplicación de origen marca como sensible: los tipos ocultos o transitorios del portapapeles en macOS, las exclusiones del historial y del portapapeles en la nube en Windows, y la marca de gestor de contraseñas de KDE en Linux. Por defecto, también omite lo copiado mientras está activo un gestor de contraseñas habitual como 1Password, Bitwarden, KeePass, KeePassXC, Dashlane, Proton Pass, Acceso a Llaveros o Enpass. Comprueba la aplicación activa en cada sondeo y alrededor de cada lectura, así que también omite lo copiado justo antes de cambiar de aplicación. No puede detectar una aplicación que copia sin estar activa. Añade `--ignore-app NOMBRE` para excluir otras aplicaciones. Puedes repetirlo o pasar una lista separada por comas, por ejemplo, `--ignore-app "Notas Privadas,ExampleVault"`. Se compara sin distinguir mayúsculas y minúsculas con el nombre o identificador de la app en macOS, con el nombre del ejecutable en Windows o con `WM_CLASS` en X11. Usa `--no-default-ignores` para desactivar la lista integrada. Las exclusiones por aplicación no están disponibles en Wayland, que no le dice al agente qué aplicación está activa.
+
+Cuando el servidor pausa la sincronización, el agente deja de enviar los cambios locales y de aplicar los recortes recibidos hasta que el servidor indica que la pausa ha terminado, ya sea por su conexión en directo o cuando el agente vuelve a preguntar a la hora prevista. El reloj del propio ordenador nunca termina una pausa. Lo copiado durante la pausa se queda en este equipo, porque al reanudar el agente toma el portapapeles actual como punto de partida. Lo mismo ocurre cuando el agente pierde la conexión con el servidor: lo que copies mientras está desconectado, y cualquier cambio que siguiera pendiente de envío al cortarse la conexión, no se envía al reconectar. Cópialo de nuevo para enviarlo. Al reconectar, el agente sí pega el recorte más reciente del servidor si aún no lo había recibido. Un envío fallido se reintenta durante aproximadamente medio minuto y después se descarta.
 
 Para sincronizar en un solo sentido, añade `--send-only` (este ordenador envía pero nunca recibe) o `--receive-only` (recibe pero nunca envía).
 

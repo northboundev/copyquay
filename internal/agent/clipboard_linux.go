@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"context"
 	"errors"
 	"os"
 	"os/exec"
@@ -10,42 +9,123 @@ import (
 	"time"
 
 	"github.com/atotto/clipboard"
+	"github.com/northboundev/copyquay/internal/clip"
 )
 
-func (systemClipboard) Read() (string, error) {
-	// Match atotto's backend selection when both display servers are present.
+type systemClipboard struct{}
+
+func waylandClipboard() bool {
+	return os.Getenv("WAYLAND_DISPLAY") != "" && hasCommand("wl-copy") && hasCommand("wl-paste")
+}
+
+func (systemClipboard) Read() (Content, error) {
+	wayland := waylandClipboard()
 	var probe []string
-	if os.Getenv("WAYLAND_DISPLAY") != "" && hasCommand("wl-copy") && hasCommand("wl-paste") {
+	switch {
+	case wayland:
 		probe = []string{"wl-paste", "--list-types"}
-	} else if hasCommand("xclip") {
+	case hasCommand("xclip"):
 		probe = []string{"xclip", "-selection", "clipboard", "-t", "TARGETS", "-o"}
+	default:
+		text, err := clipboard.ReadAll()
+		if isCommandExit(err) {
+			return Content{}, nil
+		}
+		return Content{text: text}, err
 	}
-	if len(probe) > 0 {
-		if err := checkClipboardTypes(probe); err != nil {
-			return "", err
+	types, err := clipboardTypes(probe)
+	if err != nil {
+		return Content{}, err
+	}
+	imageType, hasText := linuxTargets(types)
+	var content Content
+	if imageType == "" || hasText {
+		// Office suites offer a rendering next to the text. Text wins unless it
+		// is only the URL or name of an image copied from a browser.
+		data, err := readLinuxTarget(wayland, "text", clip.MaxText)
+		switch {
+		case err == errLargeImage:
+			return Content{}, errLargeClipboard
+		case err != nil:
+			return Content{}, err
+		}
+		content.text = string(data)
+	}
+	if imageType != "" && preferImage(content.text) {
+		data, err := readLinuxTarget(wayland, imageType, maxImageBytes)
+		if err != nil {
+			return Content{}, err
+		}
+		content = Content{image: data}
+	}
+	if content.empty() {
+		return Content{}, nil
+	}
+	// The tools query types and contents separately. Check again in case the
+	// selection changed to a password manager's selection during the read.
+	if _, err := clipboardTypes(probe); err != nil {
+		return Content{}, err
+	}
+	return content, nil
+}
+
+// linuxTargets picks the image type to read, if any, and reports whether the
+// selection also offers text. File managers offer an icon next to copied
+// files, which is not an image copy.
+func linuxTargets(types []string) (imageType string, hasText bool) {
+	if types == nil {
+		// The owner did not answer the TARGETS query. Try text.
+		return "", true
+	}
+	files := false
+	for _, t := range types {
+		switch strings.ToLower(t) {
+		case "text/plain", "text/plain;charset=utf-8", "utf8_string", "string", "text":
+			hasText = true
+		case "text/uri-list", "x-special/gnome-copied-files", "application/x-kde-cutselection":
+			files = true
 		}
 	}
+	if !files {
+		for _, mime := range []string{"image/png", "image/jpeg"} {
+			if slices.Contains(types, mime) {
+				return mime, hasText
+			}
+		}
+	}
+	return "", hasText
+}
 
-	read := clipboard.ReadAll
-	if len(probe) > 0 && probe[0] == "wl-paste" {
-		// Without --type, wl-paste may fall back to a non-text selection.
-		read = func() (string, error) { return clipboardCommand("wl-paste", "--type", "text", "--no-newline") }
+func readLinuxTarget(wayland bool, target string, limit int) ([]byte, error) {
+	var data []byte
+	var err error
+	switch {
+	case wayland:
+		data, err = clipboardOutput(time.Second, limit, "wl-paste", "--type", target, "--no-newline")
+	case target == "text":
+		data, err = clipboardOutput(time.Second, limit, "xclip", "-selection", "clipboard", "-o")
+	default:
+		data, err = clipboardOutput(time.Second, limit, "xclip", "-selection", "clipboard", "-t", target, "-o")
 	}
-	text, err := read()
-	var exit *exec.ExitError
-	if errors.As(err, &exit) {
-		// An empty selection or a selection without text makes paste exit nonzero.
-		return "", nil
+	if isCommandExit(err) {
+		// An empty selection or a selection without this type makes paste exit nonzero.
+		return nil, nil
 	}
-	if err != nil || text == "" || len(probe) == 0 {
-		return text, err
+	return data, err
+}
+
+func (systemClipboard) Write(content Content) error {
+	if len(content.image) == 0 {
+		return clipboard.WriteAll(content.text)
 	}
-	// X11 and Wayland command-line tools query targets and text separately.
-	// Check again in case the selection changed during the read.
-	if err := checkClipboardTypes(probe); err != nil {
-		return "", err
+	switch {
+	case waylandClipboard():
+		return clipboardInput(content.image, "wl-copy", "--type", "image/png")
+	case hasCommand("xclip"):
+		return clipboardInput(content.image, "xclip", "-selection", "clipboard", "-t", "image/png", "-i")
+	default:
+		return errors.New("image clipboard requires wl-clipboard or xclip")
 	}
-	return text, nil
 }
 
 func hasCommand(name string) bool {
@@ -53,28 +133,23 @@ func hasCommand(name string) bool {
 	return err == nil
 }
 
-func clipboardCommand(name string, args ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, name, args...).Output()
-	if ctx.Err() != nil {
-		return "", ctx.Err()
-	}
-	return string(out), err
+func isCommandExit(err error) bool {
+	var exit *exec.ExitError
+	return errors.As(err, &exit)
 }
 
-func checkClipboardTypes(probe []string) error {
-	types, err := clipboardCommand(probe[0], probe[1:]...)
+func clipboardTypes(probe []string) ([]string, error) {
+	data, err := clipboardOutput(time.Second, 64<<10, probe[0], probe[1:]...)
+	if isCommandExit(err) {
+		// X11 owners may provide text without answering the TARGETS query.
+		return nil, nil
+	}
 	if err != nil {
-		var exit *exec.ExitError
-		if errors.As(err, &exit) {
-			// X11 owners may provide text without answering the TARGETS query.
-			return nil
-		}
-		return err
+		return nil, err
 	}
-	if slices.Contains(strings.Fields(types), "x-kde-passwordManagerHint") {
-		return errSensitiveClipboard
+	types := strings.Fields(string(data))
+	if slices.Contains(types, "x-kde-passwordManagerHint") {
+		return nil, errSensitiveClipboard
 	}
-	return nil
+	return types, nil
 }

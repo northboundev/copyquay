@@ -1,6 +1,6 @@
 # Copyquay
 
-Copyquay syncs your clipboard across devices on your Tailscale tailnet. The desktop agent syncs text automatically on macOS, Windows, and Linux. The installable web app sends and copies text, links and images on Android, iOS and desktop browsers.
+Copyquay syncs your clipboard across devices on your Tailscale tailnet. The desktop agent syncs text and images automatically on macOS, Windows, and Linux. The installable web app sends and copies text, links and images on Android, iOS and desktop browsers.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/desktop-dark.png">
@@ -24,7 +24,7 @@ The hub joins your tailnet as its own node and accepts HTTPS connections through
 
 What you should know:
 
-- **Passwords sync too.** The agent sends everything you copy as text. Copied passwords stay in the history for 24 hours and reach your other computers' clipboards. Prefer your password manager's autofill.
+- **Passwords are skipped only where detectable.** The agent skips content the copying app marks as sensitive (concealed pasteboard types on macOS, clipboard history and cloud clipboard exclusions on Windows, KDE's password manager hint on Linux). By default it also skips copies made while a common password manager is focused, on macOS, Windows and X11. Wayland can't report the focused app. Anything else you copy, a password included, stays in the history for 24 hours and reaches your other computers. Prefer your password manager's autofill.
 - **Only your devices by default.** The hub accepts devices that belong to the Tailscale user who set it up. Anyone you let in with `--allow` or `--allow-tailnet` can read the history and write into the clipboard of every computer running the agent.
 - **Memory only.** The hub keeps the history in memory, in plaintext, and loses it on restart. Only the Tailscale node state is stored on disk.
 - **What Tailscale sees.** Traffic is end-to-end encrypted by WireGuard, but may pass through Tailscale's DERP relays when devices can't connect directly. The hub's HTTPS certificate makes its name, such as `copyquay.tail1234.ts.net`, visible in public certificate transparency logs. The hub doesn't upload diagnostic logs to Tailscale.
@@ -50,7 +50,7 @@ Security details and how to report a vulnerability are in [SECURITY.md](SECURITY
 
 | Project | Desktop | Mobile | Network and storage |
 | --- | --- | --- | --- |
-| Copyquay | Automatic text sync | Installable web app and iOS Shortcuts for manual text and image sharing | Tailscale-only, self-hosted hub with in-memory history |
+| Copyquay | Automatic text and image sync | Installable web app and iOS Shortcuts for manual text and image sharing | Tailscale-only, self-hosted hub with in-memory history |
 | [SyncClipboard](https://github.com/Jeric-X/SyncClipboard/blob/master/README_EN.md) | Text, images, files, and history | Android client and iOS Shortcuts | Self-hosted server or compatible storage |
 | [UniClipboard](https://github.com/UniClipboard/UniClipboard) | Text, images, and files | Android and iOS companion apps | Peer-to-peer desktop sync with mobile connection options |
 | [Taildrop](https://tailscale.com/docs/features/taildrop) | Manual file transfers | Native Tailscale file sharing | Transfers between your own Tailscale devices |
@@ -72,7 +72,6 @@ Open `http://127.0.0.1:7477`. For API tests, set `X-Dev-Node` to a synthetic dev
 ## Roadmap
 
 - Native Android Quick Settings tile
-- Image sync in the desktop agent
 - Encrypted persistence
 
 ## License

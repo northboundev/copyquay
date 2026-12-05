@@ -57,6 +57,12 @@ func runAgent(ctx context.Context, args []string) error {
 	url := flags.String("hub", "", "Copyquay hub URL")
 	sendOnly := flags.Bool("send-only", false, "Send changes without applying remote clips")
 	receiveOnly := flags.Bool("receive-only", false, "Apply remote clips without sending changes")
+	noDefaultIgnores := flags.Bool("no-default-ignores", false, "Disable the default password-manager application exclusions")
+	var ignoreApps []string
+	flags.Func("ignore-app", "Exclude focused applications by name or ID (repeatable, comma-separated)", func(apps string) error {
+		ignoreApps = append(ignoreApps, apps)
+		return nil
+	})
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
@@ -64,7 +70,7 @@ func runAgent(ctx context.Context, args []string) error {
 		return err
 	}
 	if flags.NArg() != 0 || (*sendOnly && *receiveOnly) {
-		return errors.New("usage: copyquay agent --hub URL [--send-only | --receive-only]")
+		return errors.New("usage: copyquay agent --hub URL [--send-only | --receive-only] [--ignore-app NAME] [--no-default-ignores]")
 	}
 	client, err := agent.NewClient(*url, permitsHTTP(*url))
 	if err != nil {
@@ -74,5 +80,7 @@ func runAgent(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	return agent.Run(ctx, client, clipboard, !*receiveOnly, !*sendOnly)
+	return agent.Run(ctx, client, clipboard, agent.Options{
+		Send: !*receiveOnly, Receive: !*sendOnly, IgnoreApps: ignoreApps, NoDefaultIgnores: *noDefaultIgnores,
+	})
 }

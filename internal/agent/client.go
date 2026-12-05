@@ -12,8 +12,10 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"mime/multipart"
 	"net"
 	"net/http"
+	"net/textproto"
 	"net/url"
 	"os"
 	"strings"
@@ -56,7 +58,7 @@ func NewClient(rawURL string, allowHTTP bool) (*Client, error) {
 	}, nil
 }
 
-func (c *Client) request(ctx context.Context, method, path string, body []byte) (*http.Response, error) {
+func (c *Client) request(ctx context.Context, method, path string, body []byte, contentType string) (*http.Response, error) {
 	target, err := c.base.Parse(path)
 	if err != nil {
 		return nil, err
@@ -65,8 +67,8 @@ func (c *Client) request(ctx context.Context, method, path string, body []byte) 
 	if err != nil {
 		return nil, err
 	}
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
 	}
 	res, err := c.http.Do(req)
 	if err != nil {
@@ -106,18 +108,51 @@ func connectionError(err error) error {
 	}
 }
 
+// transferTimeout grows with the payload so that large images can cross a
+// slow DERP relay, while small requests still fail fast.
+func transferTimeout(size int) time.Duration {
+	const floor, ceiling, rate = 15 * time.Second, 3 * time.Minute, 128 << 10 // bytes per second
+	return min(floor+time.Duration(size)*time.Second/rate, ceiling)
+}
+
 type statusError int
 
 func (e statusError) Error() string { return fmt.Sprintf("hub returned HTTP %d", e) }
 
-func (c *Client) send(ctx context.Context, text string) error {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	body, err := json.Marshal(map[string]string{"kind": "text", "text": text})
-	if err != nil {
-		return err
+func (c *Client) send(ctx context.Context, content Content) error {
+	var body []byte
+	contentType := "application/json"
+	if len(content.image) != 0 {
+		format, err := inspectImage(content.image)
+		if err != nil {
+			return err
+		}
+		var buffer bytes.Buffer
+		writer := multipart.NewWriter(&buffer)
+		header := make(textproto.MIMEHeader)
+		header.Set("Content-Disposition", `form-data; name="image"; filename="clipboard.`+format+`"`)
+		header.Set("Content-Type", "image/"+format)
+		part, err := writer.CreatePart(header)
+		if err != nil {
+			return err
+		}
+		if _, err := part.Write(content.image); err != nil {
+			return err
+		}
+		if err := writer.Close(); err != nil {
+			return err
+		}
+		body, contentType = buffer.Bytes(), writer.FormDataContentType()
+	} else {
+		var err error
+		body, err = json.Marshal(map[string]string{"kind": "text", "text": content.text})
+		if err != nil {
+			return err
+		}
 	}
-	res, err := c.request(ctx, http.MethodPost, "/api/clips", body)
+	ctx, cancel := context.WithTimeout(ctx, transferTimeout(len(body)))
+	defer cancel()
+	res, err := c.request(ctx, http.MethodPost, "/api/clips", body, contentType)
 	if err != nil {
 		return err
 	}
@@ -126,10 +161,64 @@ func (c *Client) send(ctx context.Context, text string) error {
 	return nil
 }
 
+func (c *Client) blob(ctx context.Context, item clip.Clip) ([]byte, error) {
+	if item.Size > maxImageBytes {
+		return nil, errLargeImage
+	}
+	size := item.Size
+	if size <= 0 {
+		size = maxImageBytes
+	}
+	ctx, cancel := context.WithTimeout(ctx, transferTimeout(size))
+	defer cancel()
+	res, err := c.request(ctx, http.MethodGet, "/api/clips/"+url.PathEscape(item.ID)+"/blob", nil, "")
+	if err != nil {
+		return nil, err
+	}
+	defer res.Body.Close()
+	data, err := readImage(res.Body)
+	if err != nil {
+		return nil, err
+	}
+	if item.SHA256 != "" && item.SHA256 != clip.Hash(data) {
+		return nil, errInvalidImage
+	}
+	return clipboardPNG(data)
+}
+
+func (c *Client) pause(ctx context.Context) (time.Time, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	res, err := c.request(ctx, http.MethodGet, "/api/pause", nil, "")
+	if err == statusError(http.StatusNotFound) {
+		return time.Time{}, nil
+	}
+	if err != nil {
+		return time.Time{}, err
+	}
+	defer res.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(res.Body, identityLimit+1))
+	if err != nil || len(data) > identityLimit {
+		return time.Time{}, errors.New("could not read hub pause state within the response limit")
+	}
+	return decodePause(data)
+}
+
+func decodePause(data []byte) (time.Time, error) {
+	var state map[string]json.RawMessage
+	if err := jsonv2.Unmarshal(data, &state); err == nil {
+		var until time.Time
+		if raw, ok := state["pausedUntil"]; ok && json.Unmarshal(raw, &until) == nil {
+			return until, nil
+		}
+	}
+	return time.Time{}, errors.New("hub returned an invalid pause state")
+}
+
 func (c *Client) ack(ctx context.Context, id string) error {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	res, err := c.request(ctx, http.MethodPost, "/api/clips/"+url.PathEscape(id)+"/ack", nil)
+	res, err := c.request(ctx, http.MethodPost, "/api/clips/"+url.PathEscape(id)+"/ack", nil, "")
 	if err != nil {
 		return err
 	}
@@ -141,7 +230,7 @@ func (c *Client) ack(ctx context.Context, id string) error {
 func (c *Client) me(ctx context.Context) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	res, err := c.request(ctx, http.MethodGet, "/api/me", nil)
+	res, err := c.request(ctx, http.MethodGet, "/api/me", nil, "")
 	if err != nil {
 		return "", err
 	}
@@ -157,10 +246,10 @@ func (c *Client) me(ctx context.Context) (string, error) {
 	return id.Node, nil
 }
 
-func (c *Client) latestText(ctx context.Context) (clip.Clip, error) {
+func (c *Client) latestClip(ctx context.Context) (clip.Clip, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	res, err := c.request(ctx, http.MethodGet, "/api/clips?limit=2147483647", nil)
+	res, err := c.request(ctx, http.MethodGet, "/api/clips?limit=2147483647", nil, "")
 	if err != nil {
 		return clip.Clip{}, err
 	}
@@ -180,7 +269,9 @@ func (c *Client) latestText(ctx context.Context) (clip.Clip, error) {
 		if err != nil {
 			return clip.Clip{}, errors.New("hub clip list is malformed or exceeds the item limit")
 		}
-		if item, ok := decodeClip(raw); ok && item.Kind == "text" {
+		// Return images the agent cannot paste as well. They still order the
+		// history, so an older clip never replaces them after a reconnect.
+		if item, ok := decodeClip(raw); ok && item.ID != "" && (item.Kind == "text" || item.Kind == "image") {
 			return item, nil
 		}
 	}
@@ -200,34 +291,41 @@ func decodeClip(raw []byte) (clip.Clip, bool) {
 }
 
 type update struct {
-	node       string
-	clip       clip.Clip
-	receivedAt time.Time
-	baseline   bool
+	image        []byte
+	node         string
+	clip         clip.Clip
+	receivedAt   time.Time
+	baseline     bool
+	pause        *time.Time
+	disconnected bool
 }
 
-func (c *Client) subscribe(ctx context.Context, updates chan<- update, initialized *bool) error {
-	node, err := c.me(ctx)
-	if err != nil {
-		return err
-	}
-	if !*initialized {
-		// Take the baseline before subscribing so the catch-up fetch can deliver
-		// clips copied between the baseline and the start of the stream.
-		latest, err := c.latestText(ctx)
+func (c *Client) subscribe(ctx context.Context, updates chan<- update, initialized *bool, receive bool) error {
+	var node string
+	if receive {
+		var err error
+		node, err = c.me(ctx)
 		if err != nil {
 			return err
 		}
-		select {
-		case updates <- update{clip: latest, baseline: true}:
-			*initialized = true
-		case <-ctx.Done():
-			return ctx.Err()
+		if !*initialized {
+			// Snapshot before subscribing so the catch-up fetch can deliver clips
+			// copied between the baseline and the start of the stream.
+			latest, err := c.latestClip(ctx)
+			if err != nil {
+				return err
+			}
+			select {
+			case updates <- update{clip: latest, baseline: true}:
+				*initialized = true
+			case <-ctx.Done():
+				return ctx.Err()
+			}
 		}
 	}
 	streamCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	stream, err := c.request(streamCtx, http.MethodGet, "/api/events", nil)
+	stream, err := c.request(streamCtx, http.MethodGet, "/api/events", nil, "")
 	if err != nil {
 		return err
 	}
@@ -240,22 +338,31 @@ func (c *Client) subscribe(ctx context.Context, updates chan<- update, initializ
 	watchdog := time.AfterFunc(65*time.Second, cancel)
 	defer watchdog.Stop()
 
-	// Subscribe before fetching history so clips created during the fetch
-	// are replayed from the open stream.
-	latest, err := c.latestText(ctx)
-	if err != nil {
-		return err
-	}
-	deliver := func(item clip.Clip) bool {
+	deliver := func(u update) bool {
 		select {
-		case updates <- update{node: node, clip: item, receivedAt: time.Now()}:
+		case updates <- u:
 			return true
 		case <-streamCtx.Done():
 			return false
 		}
 	}
-	if !deliver(latest) {
+	until, err := c.pause(streamCtx)
+	if err != nil {
+		return err
+	}
+	if !deliver(update{pause: &until}) {
 		return streamCtx.Err()
+	}
+	if receive {
+		// Subscribe before fetching history so clips created during the fetch
+		// are replayed from the open stream.
+		latest, err := c.latestClip(streamCtx)
+		if err != nil {
+			return err
+		}
+		if !deliver(update{node: node, clip: latest, receivedAt: time.Now()}) {
+			return streamCtx.Err()
+		}
 	}
 	scanner := bufio.NewScanner(stream.Body)
 	scanner.Buffer(make([]byte, 4096), itemLimit+16)
@@ -270,8 +377,20 @@ func (c *Client) subscribe(ctx context.Context, updates chan<- update, initializ
 		case strings.HasPrefix(line, "data:"):
 			data = strings.TrimSpace(strings.TrimPrefix(line, "data:"))
 		case line == "":
-			if event == "clip" {
-				if item, ok := decodeClip([]byte(data)); ok && !deliver(item) {
+			switch event {
+			case "clip":
+				if receive {
+					item, ok := decodeClip([]byte(data))
+					if ok && !deliver(update{node: node, clip: item, receivedAt: time.Now()}) {
+						return streamCtx.Err()
+					}
+				}
+			case "pause":
+				until, err := decodePause([]byte(data))
+				if err != nil {
+					return err
+				}
+				if !deliver(update{pause: &until}) {
 					return streamCtx.Err()
 				}
 			}
