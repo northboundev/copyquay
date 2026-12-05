@@ -116,7 +116,7 @@ func (c *systemClipboard) Read() (Content, error) {
 	}
 	if reply.unchanged {
 		if !c.valid {
-			return Content{}, errors.New("invalid pasteboard response")
+			return Content{focus: reply.focus}, errors.New("invalid pasteboard response")
 		}
 		content := c.cached
 		content.focus = reply.focus
@@ -127,13 +127,12 @@ func (c *systemClipboard) Read() (Content, error) {
 		// of the same change count.
 		image, err := runMacRead(strconv.FormatUint(reply.change, 10), "image")
 		if err != nil {
-			return Content{}, err
+			return Content{focus: reply.focus}, err
 		}
 		image.content.focus = reply.focus
 		reply = image
 	}
-	switch reply.err {
-	case nil, errSensitiveClipboard, errLargeImage, errLargeClipboard, errInvalidImage:
+	if reply.cacheable() {
 		c.change, c.valid, c.cached, c.readErr = reply.change, true, reply.content, reply.err
 	}
 	return reply.content, reply.err

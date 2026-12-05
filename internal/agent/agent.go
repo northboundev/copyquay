@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"strconv"
 	"time"
 
 	"github.com/atotto/clipboard"
@@ -65,9 +66,13 @@ type syncState struct {
 	clipboard        Clipboard
 	send             bool
 	filter           appFilter
-	hash             string
-	held             string // hash of the latest content that was deliberately not sent
-	seq              uint64
+	hash             string // "" while there is no baseline
+	held             string // hash of the latest content that must not be sent
+	heldSeq          uint64 // sequence number of the copy that produced held, zero if unknown
+	seq              uint64 // latest known sequence number, zero if unknown
+	emptyBaseline    int    // consecutive empty reads while taking a baseline
+	ignoredSinceRead bool   // an excluded app was focused since the last successful read
+	selfWrite        bool   // the agent wrote the clipboard and has not read it back yet
 	lastLocalChange  time.Time
 	latestRemoteTime time.Time
 	latestRemoteID   string
@@ -103,8 +108,19 @@ func (s *syncState) observe(now time.Time) error {
 	}
 	content, err := s.clipboard.Read()
 	if s.send && reported {
-		focusIgnored = s.filter.match(content.focus, nil)
+		switch {
+		case content.focus != nil:
+			focusIgnored = s.filter.match(content.focus, nil)
+		case err == nil:
+			// No application is frontmost.
+			s.filter.last = false
+		}
+		// Otherwise the read failed before it reported the focus. Keep the
+		// previous sample instead of reporting detection as unavailable.
 	}
+	// A change that only a later read sees may have been made while an
+	// excluded app was focused, so remember it until a read succeeds.
+	s.ignoredSinceRead = s.ignoredSinceRead || wasIgnored || focusIgnored
 	seq := content.seq
 	if err == nil {
 		switch {
@@ -124,20 +140,60 @@ func (s *syncState) observe(now time.Time) error {
 	case errors.Is(err, errLargeClipboard), errors.Is(err, errSensitiveClipboard), errors.Is(err, errInvalidText),
 		errors.Is(err, errLargeImage), errors.Is(err, errInvalidImage):
 		hash = err.Error()
+		if seq != 0 {
+			// Unreadable content has no hash. Each copy gets its own marker so
+			// that copying one password twice is still a change.
+			hash += "#" + strconv.FormatUint(seq, 10)
+		}
 		content = Content{}
 		skipped = true
 	default:
 		return err
 	}
+	ignored := s.ignoredSinceRead
+	s.ignoredSinceRead = false
 	// copied is false only when the clipboard reads as empty.
 	copied := skipped || !content.empty()
-	recopied := seq != 0 && seq != s.seq
-	s.seq = seq
+	recopied := seq != 0 && s.seq != 0 && seq != s.seq
+	if seq != 0 {
+		s.seq = seq
+	}
+	if s.selfWrite {
+		s.selfWrite = false
+		if hash == s.hash {
+			// The sequence moved because of the agent's own write.
+			if hash == s.held {
+				s.heldSeq = seq
+			}
+			return nil
+		}
+	}
+	if s.hash == "" {
+		// Take a baseline. Existing contents are never sent. An empty read can
+		// be a transient failure of the clipboard tool, so only a second one in
+		// a row confirms an empty clipboard.
+		if !copied {
+			s.emptyBaseline++
+			if s.emptyBaseline < 2 {
+				return nil
+			}
+		}
+		s.emptyBaseline = 0
+		s.hash = hash
+		if copied {
+			s.held, s.heldSeq = hash, seq
+		}
+		return nil
+	}
 	if s.hash == hash {
-		// Copying the same unsent content again, such as one password twice,
-		// is still a local change that a remote clip must not overwrite.
-		if recopied && copied && hash == s.held {
+		// A new copy that reads the same, such as content without text or image
+		// copied twice or unsent content copied again, is still a local change
+		// that a remote clip must not overwrite.
+		if recopied && (!copied || hash == s.held) {
 			s.lastLocalChange = now
+			if copied {
+				s.heldSeq = seq
+			}
 		}
 		return nil
 	}
@@ -146,16 +202,15 @@ func (s *syncState) observe(now time.Time) error {
 	}
 	previous := s.hash
 	s.hash = hash
-	if previous == "" {
-		// Take a baseline. Existing contents are never sent.
-		if copied {
-			s.held = hash
-		}
-		return nil
-	}
+	// The change supersedes the upload in progress, which must not be retried.
+	s.inflight = Content{}
 	if !copied {
-		// Keep lastLocalChange and held. An empty read can be a transient
-		// failure of the clipboard tool, and the previous contents may return.
+		// Keep held. An empty read can be a transient failure of the clipboard
+		// tool, and the previous contents may return. A new sequence number
+		// shows a real copy without text or image, such as files.
+		if recopied {
+			s.lastLocalChange = now
+		}
 		if s.send {
 			s.pending = Content{}
 			s.resetSend()
@@ -166,20 +221,22 @@ func (s *syncState) observe(now time.Time) error {
 	if !s.send {
 		return nil
 	}
+	// Unsent content that returns after an empty read stays unsent, unless a
+	// new sequence number shows that it was copied again.
+	newCopy := s.heldSeq != 0 && seq != 0 && seq != s.heldSeq
 	switch {
 	case skipped:
-	case wasIgnored || focusIgnored || s.filter.sample():
-		// An excluded app was focused at the previous sample, just before the
-		// read or just after it.
+	case ignored || s.filter.sample():
+		// An excluded app was focused at a sample since the last successful
+		// read, just before this read or just after it.
 		skipped = true
-	case previous == emptyHash && hash == s.held:
-		// Unsent content came back after an empty read.
+	case previous == emptyHash && hash == s.held && !newCopy:
 		skipped = true
 	}
 	s.pending = Content{}
 	s.resetSend()
 	if skipped {
-		s.held = hash
+		s.held, s.heldSeq = hash, seq
 		return nil
 	}
 	s.pending = content
@@ -214,7 +271,7 @@ func (s *syncState) setPause(until, now time.Time) {
 		// read fails, the first successful observation becomes the baseline.
 		s.pending = Content{}
 		s.resetSend()
-		s.hash = ""
+		s.hash, s.emptyBaseline = "", 0
 		_ = s.observe(now)
 	}
 }
@@ -256,9 +313,14 @@ func (s *syncState) apply(u update, now time.Time) (bool, error) {
 		if err := s.clipboard.Write(content); err != nil {
 			return false, err
 		}
-		s.hash = hash
+		s.hash, s.emptyBaseline, s.selfWrite = hash, 0, true
+		s.heldSeq = 0
+	} else if applied {
+		s.heldSeq = s.seq
 	}
 	if applied {
+		// Never send the applied clip back, even after a transient empty read.
+		s.held = hash
 		s.pending = Content{}
 		s.resetSend()
 		s.cancelUpload()
@@ -350,7 +412,7 @@ func (s *syncState) uploaded(result uploadResult, now time.Time) {
 		log.Print("The hub rejected the clipboard item.")
 		return
 	}
-	if !s.pending.empty() || s.paused || !s.pauseKnown {
+	if content.empty() || !s.pending.empty() || s.paused || !s.pauseKnown {
 		// A newer change, a pause or a lost connection supersedes the retry.
 		return
 	}

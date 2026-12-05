@@ -78,3 +78,17 @@ func parseMacReply(out string) (macReply, error) {
 	reply.content.focus = reply.focus
 	return reply, nil
 }
+
+// cacheable reports whether the reply describes its change count for good. An
+// empty reply can come from a read between clearContents and setData, or from
+// a lazy item such as a Universal Clipboard copy that failed to load, so the
+// same change count is read again.
+func (r macReply) cacheable() bool {
+	switch r.err {
+	case nil:
+		return r.kind != ""
+	case errSensitiveClipboard, errLargeImage, errLargeClipboard, errInvalidImage:
+		return true
+	}
+	return false
+}
