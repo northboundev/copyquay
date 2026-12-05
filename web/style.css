@@ -297,7 +297,10 @@ dialog { color: var(--text); }
 .settings-error { color: var(--error); font-size: 13px; }
 .settings-error:empty { display: none; }
 .settings-devices { display: block; padding-block: 0; }
-.settings-devices summary { align-content: center; min-height: 44px; cursor: pointer; }
+.settings-devices summary { display: flex; align-items: center; justify-content: space-between; min-height: 44px; cursor: pointer; list-style: none; }
+.settings-devices summary::-webkit-details-marker { display: none; }
+.settings-devices summary::after { content: ''; width: 7px; height: 7px; margin-right: 4px; border: solid var(--muted); border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); transition: transform 160ms var(--ease); }
+.settings-devices[open] summary::after { transform: rotate(-135deg); }
 .settings-devices .devices { max-height: 160px; overflow-y: auto; }
 .settings-devices .settings-note { padding-block: 8px; }
 .shortcuts-link {
