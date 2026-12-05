@@ -1,7 +1,7 @@
 package hub
 
 import (
-	"encoding/json"
+	"encoding/json/v2"
 	"errors"
 	"io"
 	"mime"
@@ -21,6 +21,10 @@ func uploadError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, errLarge), errors.As(err, &maxBytes):
 		fail(w, http.StatusRequestEntityTooLarge, errLarge.Error())
+	case errors.Is(err, clip.ErrCapacity):
+		fail(w, http.StatusInsufficientStorage, err.Error())
+	case errors.Is(err, errDimensions):
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error(), "code": "imageDimensions"})
 	default:
 		fail(w, http.StatusBadRequest, errInput.Error())
 	}
@@ -44,7 +48,7 @@ func textUpload(text string) (upload, error) {
 	if len(text) > clip.MaxText {
 		return upload{}, errLarge
 	}
-	if text == "" {
+	if text == "" || !clip.ValidText(text) {
 		return upload{}, errInput
 	}
 	return upload{"text", "text/plain", []byte(text)}, nil
@@ -53,17 +57,10 @@ func textUpload(text string) (upload, error) {
 func readText(w http.ResponseWriter, r *http.Request) (upload, error) {
 	// JSON can represent each byte of a text clip as a six-byte escape.
 	r.Body = http.MaxBytesReader(w, r.Body, 6*clip.MaxText+4096)
-	decoder := json.NewDecoder(r.Body)
 	var input struct{ Kind, Text string }
-	if err := decoder.Decode(&input); err != nil {
+	// The strict decoder rejects invalid UTF-8 rather than replacing it.
+	if err := json.UnmarshalRead(r.Body, &input, json.MatchCaseInsensitiveNames(true)); err != nil {
 		return upload{}, err
-	}
-	var extra any
-	if err := decoder.Decode(&extra); err != io.EOF {
-		if err != nil {
-			return upload{}, err
-		}
-		return upload{}, errInput
 	}
 	if input.Kind != "text" {
 		return upload{}, errInput
@@ -103,6 +100,9 @@ func (h *Hub) readForm(w http.ResponseWriter, r *http.Request, share bool) (uplo
 			actual := http.DetectContentType(data)
 			switch actual {
 			case "image/png", "image/jpeg", "image/webp":
+				if err := validateImage(data, actual); err != nil {
+					return upload{}, err
+				}
 				image = upload{"image", actual, data}
 			default:
 				return upload{}, errInput
@@ -154,19 +154,25 @@ func (h *Hub) post(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusUnsupportedMediaType, errInput.Error())
 		return
 	}
-	if err != nil {
-		uploadError(w, err)
-		return
+	if err == nil {
+		var item clip.Clip
+		item, err = h.add(r, input.kind, input.mime, input.data)
+		if err == nil {
+			writeJSON(w, http.StatusCreated, item)
+			return
+		}
 	}
-	writeJSON(w, http.StatusCreated, h.add(r, input.kind, input.mime, input.data))
+	uploadError(w, err)
 }
 
 func (h *Hub) share(w http.ResponseWriter, r *http.Request) {
 	input, err := h.readForm(w, r, true)
+	if err == nil {
+		_, err = h.add(r, input.kind, input.mime, input.data)
+	}
 	if err != nil {
 		uploadError(w, err)
 		return
 	}
-	h.add(r, input.kind, input.mime, input.data)
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }

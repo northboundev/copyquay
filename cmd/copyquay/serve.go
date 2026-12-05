@@ -23,6 +23,7 @@ type serveFlags struct {
 	hostname string
 	stateDir string
 	maxClips int
+	maxBytes int64
 	ttl      time.Duration
 	maxImage int64
 	allow    []string
@@ -40,6 +41,7 @@ func parseServe(args []string) (serveFlags, devOptions, error) {
 	flags.StringVar(&options.hostname, "hostname", "copyquay", "Tailnet node hostname")
 	flags.StringVar(&options.stateDir, "state-dir", defaultDir, "Directory for Tailscale state")
 	flags.IntVar(&options.maxClips, "max-clips", 50, "Maximum number of unpinned clips")
+	flags.Int64Var(&options.maxBytes, "max-bytes", clip.DefaultMaxBytes, "Maximum total size of stored clipboard items in bytes")
 	flags.DurationVar(&options.ttl, "ttl", 24*time.Hour, "How long to keep unpinned clips")
 	flags.Int64Var(&options.maxImage, "max-image", 10<<20, "Maximum image size in bytes")
 	flags.Func("allow", "Allow a node name, tag, or user login (repeatable)", func(value string) error {
@@ -54,9 +56,9 @@ func parseServe(args []string) (serveFlags, devOptions, error) {
 	if err := flags.Parse(args); err != nil {
 		return options, dev, err
 	}
-	if flags.NArg() != 0 || options.hostname == "" || options.maxClips <= 0 ||
+	if flags.NArg() != 0 || options.hostname == "" || options.maxClips <= 0 || options.maxBytes <= 0 ||
 		options.ttl <= 0 || options.maxImage <= 0 || options.maxImage > (1<<62) {
-		return options, dev, errors.New("provide a hostname and positive clip, image and TTL limits")
+		return options, dev, errors.New("provide a hostname and positive clip, storage, image and TTL limits")
 	}
 	return options, dev, nil
 }
@@ -108,7 +110,7 @@ func runServe(ctx context.Context, args []string) error {
 }
 
 func serveHTTP(ctx context.Context, listener net.Listener, options serveFlags, network hub.Network, wrap func(http.Handler) http.Handler) error {
-	h := hub.New(network, clip.NewStore(options.maxClips, options.ttl), options.allow, options.maxImage, web.Handler())
+	h := hub.New(network, clip.NewStore(options.maxClips, options.ttl, options.maxBytes), options.allow, options.maxImage, web.Handler())
 	go h.Maintain(ctx)
 	var handler http.Handler = h
 	if wrap != nil {

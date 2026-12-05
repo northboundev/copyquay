@@ -17,8 +17,9 @@ import (
 
 type Identity struct {
 	clip.Source
-	User string   `json:"user"`
-	Tags []string `json:"-"`
+	User   string   `json:"user"`
+	Tags   []string `json:"-"`
+	nodeID string
 }
 
 type Device struct {
@@ -53,7 +54,7 @@ func (t Tailnet) Identify(ctx context.Context, address string) (Identity, error)
 	if name == "" || (node.Hostinfo.Valid() && node.Hostinfo.ShareeNode()) {
 		return Identity{}, errors.New("node is outside this tailnet")
 	}
-	id := Identity{Source: clip.Source{Node: name}, Tags: node.Tags}
+	id := Identity{Source: clip.Source{Node: name}, Tags: node.Tags, nodeID: string(node.StableID)}
 	if node.Hostinfo.Valid() {
 		id.OS = node.Hostinfo.OS()
 	}

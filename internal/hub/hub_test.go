@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"image"
 	"image/png"
 	"io"
@@ -14,6 +15,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/northboundev/copyquay/internal/clip"
@@ -33,7 +35,7 @@ func (f fakeNetwork) Devices(context.Context) ([]Device, error) {
 var alpha = Identity{Source: clip.Source{Node: "alpha", OS: "linux"}, User: "u@example.test", Tags: []string{"tag:test"}}
 
 func newHub(network fakeNetwork, allow []string, maxImage int64) *Hub {
-	return New(network, clip.NewStore(50, time.Hour), allow, maxImage, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	return New(network, clip.NewStore(50, time.Hour, clip.DefaultMaxBytes), allow, maxImage, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
 }
@@ -127,7 +129,7 @@ func TestTailnetIdentity(t *testing.T) {
 					`},"UserProfile":{"LoginName":"u@example.test"}}`
 				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
 			})}
-			h := New(Tailnet{Client: client, MagicSuffix: "tail.example.ts.net"}, clip.NewStore(50, time.Hour),
+			h := New(Tailnet{Client: client, MagicSuffix: "tail.example.ts.net"}, clip.NewStore(50, time.Hour, clip.DefaultMaxBytes),
 				[]string{"alpha"}, 4096, http.NotFoundHandler())
 			r := httptest.NewRequest("GET", "/api/me", nil)
 			r.RemoteAddr = "100.64.1.2:1234"
@@ -238,7 +240,7 @@ func TestImageAndShare(t *testing.T) {
 
 func TestUploadAndRateLimits(t *testing.T) {
 	h := newHub(fakeNetwork{id: alpha}, nil, 16)
-	escaped := `{"kind":"text","text":"` + strings.Repeat(`\u0000`, clip.MaxText) + `"}`
+	escaped := `{"kind":"text","text":"` + strings.Repeat(`\u0061`, clip.MaxText) + `"}`
 	expectStatus(t, request(h, "POST", "/api/clips", "application/json", strings.NewReader(escaped)), 201)
 	tooLarge := `{"kind":"text","text":"` + strings.Repeat("x", clip.MaxText+1) + `"}`
 	expectStatus(t, request(h, "POST", "/api/clips", "application/json", strings.NewReader(tooLarge)), 413)
@@ -250,6 +252,52 @@ func TestUploadAndRateLimits(t *testing.T) {
 		expectStatus(t, request(h, "POST", "/api/clips", "application/json", strings.NewReader(`{"kind":"text","text":"rate"}`)), 201)
 	}
 	expectStatus(t, request(h, "POST", "/api/clips", "application/json", nil), 429)
+}
+
+func TestInvalidText(t *testing.T) {
+	h := newHub(fakeNetwork{id: alpha}, nil, 4096)
+	for _, body := range []string{
+		`{"kind":"text","text":"test\u0000text"}`,
+		"{\"kind\":\"text\",\"text\":\"test\xfftext\"}",
+		`{"kind":"text","text":"test\ud800text"}`,
+	} {
+		expectStatus(t, request(h, "POST", "/api/clips", "application/json", strings.NewReader(body)), 400)
+	}
+	for _, text := range []string{"test\x00text", "test\xfftext"} {
+		ct, body := multipartRequest(t, map[string]string{"text": text}, nil)
+		expectStatus(t, request(h, "POST", "/share", ct, body), 400)
+	}
+	expectStatus(t, request(h, "POST", "/api/clips", "application/json", strings.NewReader(`{"kind":"text","text":"valid \ufffd"}`)), 201)
+}
+
+func TestStorageLimitResponses(t *testing.T) {
+	h := newHub(fakeNetwork{id: alpha}, nil, 4096)
+	h.store = clip.NewStore(2, time.Hour, 4)
+	post := func(text string) *httptest.ResponseRecorder {
+		return request(h, "POST", "/api/clips", "application/json", strings.NewReader(fmt.Sprintf(`{"kind":"text","text":%q}`, text)))
+	}
+	w := post("keep")
+	expectStatus(t, w, 201)
+	item := decode[clip.Clip](t, w)
+	expectStatus(t, request(h, "POST", "/api/clips/"+item.ID+"/pin", "", nil), 200)
+	expectStatus(t, post("new"), 507)
+	ct, body := multipartRequest(t, map[string]string{"text": "new"}, nil)
+	expectStatus(t, request(h, "POST", "/share", ct, body), 507)
+
+	h.store = clip.NewStore(2, time.Hour, clip.DefaultMaxBytes)
+	for i := range clip.MaxPinned {
+		c, _, _, err := h.store.Add("text", "text/plain", []byte(fmt.Sprint(i)), alpha.Source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := h.store.Pin(c.ID, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w = post("extra")
+	expectStatus(t, w, 201)
+	item = decode[clip.Clip](t, w)
+	expectStatus(t, request(h, "POST", "/api/clips/"+item.ID+"/pin", "", nil), 409)
 }
 
 func TestCrossOriginMutation(t *testing.T) {
@@ -291,4 +339,110 @@ func TestEventStream(t *testing.T) {
 		}
 	}
 	t.Fatalf("never received clip event: %v", scanner.Err())
+}
+
+func TestEventStreamLimits(t *testing.T) {
+	h := newHub(fakeNetwork{id: alpha}, nil, 4096)
+	node := streamKey(alpha)
+	var releases []func()
+	for i := range maxStreams {
+		key := node
+		if i >= maxNodeStreams {
+			key = fmt.Sprint(i)
+		}
+		_, release := h.events.subscribe(key)
+		if release == nil {
+			t.Fatalf("subscription %d unexpectedly rejected", i)
+		}
+		releases = append(releases, release)
+		if i == maxNodeStreams-1 {
+			expectStatus(t, request(h, "GET", "/api/events", "", nil), 429)
+		}
+	}
+	if ch, _ := h.events.subscribe("one more node"); ch != nil {
+		t.Fatal("global limit did not reject a new node")
+	}
+	for range 9 {
+		h.events.publish("test", nil)
+	}
+	if ch, _ := h.events.subscribe("one more node"); ch != nil {
+		t.Fatal("overflowing streams freed slots before exiting")
+	}
+	for _, release := range releases {
+		release()
+	}
+	if _, release := h.events.subscribe(node); release == nil {
+		t.Fatal("slot was not freed after disconnect")
+	} else {
+		release()
+	}
+}
+
+type changingNetwork struct {
+	fakeNetwork
+	identify func(string) (Identity, error)
+}
+
+func (n changingNetwork) Identify(_ context.Context, address string) (Identity, error) {
+	return n.identify(address)
+}
+
+func TestEventStreamReauthenticates(t *testing.T) {
+	for _, removed := range []bool{false, true} {
+		name := "renamed"
+		if removed {
+			name = "removed"
+		}
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := httptest.NewRequest("GET", "/api/events", nil)
+				ctx, cancel := context.WithCancel(r.Context())
+				defer cancel()
+				id := alpha
+				id.nodeID = "synthetic-node-id"
+				var revoked bool
+				var calls int
+				network := changingNetwork{identify: func(address string) (Identity, error) {
+					if address != r.RemoteAddr {
+						t.Errorf("Identify used %q, want %q", address, r.RemoteAddr)
+					}
+					calls++
+					if revoked && removed {
+						return Identity{}, errors.New("unknown device")
+					}
+					if revoked {
+						renamed := id
+						renamed.Node = "renamed"
+						return renamed, nil
+					}
+					return id, nil
+				}}
+				h := newHub(fakeNetwork{}, []string{alpha.Node}, 4096)
+				h.network = network
+				w := httptest.NewRecorder()
+				closed := make(chan struct{})
+				go func() {
+					h.ServeHTTP(w, r.WithContext(ctx))
+					close(closed)
+				}()
+				synctest.Wait()
+				time.Sleep(heartbeat)
+				synctest.Wait()
+				if calls != 2 || !strings.Contains(w.Body.String(), ": heartbeat\n\n") {
+					t.Fatal("authorized connection did not receive a checked heartbeat")
+				}
+				revoked = true
+				time.Sleep(heartbeat)
+				synctest.Wait()
+				select {
+				case <-closed:
+				default:
+					t.Fatal("stream stayed open after authorization was lost")
+				}
+				if calls != 3 || strings.Count(w.Body.String(), ": heartbeat\n\n") != 1 {
+					t.Fatal("revoked connection received a heartbeat")
+				}
+			})
+		})
+	}
 }

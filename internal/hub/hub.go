@@ -37,7 +37,7 @@ type Hub struct {
 func New(network Network, store *clip.Store, allow []string, maxImage int64, shell http.Handler) *Hub {
 	h := &Hub{
 		network: network, store: store, allow: allow, maxImage: maxImage,
-		events: events{subscribers: make(map[chan event]struct{})},
+		events: events{subscribers: make(map[chan event]bool), byNode: make(map[string]int)},
 		seen:   make(map[string]nodeActivity),
 	}
 	mux := http.NewServeMux()
@@ -80,14 +80,19 @@ func allowed(id Identity, allow []string) bool {
 	return len(allow) == 0
 }
 
+func (h *Hub) identify(ctx context.Context, address string) (Identity, bool) {
+	id, err := h.network.Identify(ctx, address)
+	return id, err == nil && id.Node != "" && allowed(id, h.allow)
+}
+
 func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	headers := w.Header()
 	headers.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' blob: data:; style-src 'self'; font-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'; object-src 'none'")
 	headers.Set("X-Content-Type-Options", "nosniff")
 	headers.Set("Referrer-Policy", "no-referrer")
 	headers.Set("Cache-Control", "no-store")
-	id, err := h.network.Identify(r.Context(), r.RemoteAddr)
-	if err != nil || id.Node == "" || !allowed(id, h.allow) {
+	id, ok := h.identify(r.Context(), r.RemoteAddr)
+	if !ok {
 		fail(w, http.StatusForbidden, "This device cannot access Copyquay.")
 		return
 	}
@@ -146,16 +151,16 @@ func (h *Hub) publishDeletes(ids []string) {
 	}
 }
 
-func (h *Hub) add(r *http.Request, kind, mime string, data []byte) clip.Clip {
+func (h *Hub) add(r *http.Request, kind, mime string, data []byte) (clip.Clip, error) {
 	h.mutations.Lock()
 	defer h.mutations.Unlock()
-	c, changed, removed := h.store.Add(kind, mime, data, identity(r).Source)
+	c, changed, removed, err := h.store.Add(kind, mime, data, identity(r).Source)
 	h.publishDeletes(removed)
 	if changed {
 		log.Printf("clip id=%s kind=%s size=%d node=%q", c.ID, c.Kind, c.Size, c.Source.Node)
 		h.events.publish("clip", c)
 	}
-	return c
+	return c, err
 }
 
 func (h *Hub) blob(w http.ResponseWriter, r *http.Request) {
@@ -170,14 +175,18 @@ func (h *Hub) blob(w http.ResponseWriter, r *http.Request) {
 
 func (h *Hub) pin(w http.ResponseWriter, r *http.Request) {
 	h.mutations.Lock()
-	c, ok, removed := h.store.Pin(r.PathValue("id"), r.Method == http.MethodPost)
-	if ok {
+	c, removed, err := h.store.Pin(r.PathValue("id"), r.Method == http.MethodPost)
+	if err == nil {
 		h.events.publish("pin", c)
 		h.publishDeletes(removed)
 	}
 	h.mutations.Unlock()
-	if !ok {
-		fail(w, http.StatusNotFound, "That clip is no longer available.")
+	if err != nil {
+		status := http.StatusNotFound
+		if err == clip.ErrPinLimit {
+			status = http.StatusConflict
+		}
+		fail(w, status, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, c)

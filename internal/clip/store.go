@@ -5,13 +5,30 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
-const MaxText = 1 << 20
+const (
+	MaxText         = 1 << 20
+	DefaultMaxBytes = 256 << 20
+	MaxPinned       = 100
+)
+
+var (
+	ErrCapacity = errors.New("Clipboard history has no room for this item. Unpin or delete clips to free space.")
+	ErrPinLimit = fmt.Errorf("Only %d clips can be pinned. Unpin a clip first.", MaxPinned)
+	ErrNotFound = errors.New("That clip is no longer available.")
+)
+
+func ValidText(text string) bool {
+	return utf8.ValidString(text) && !strings.ContainsRune(text, 0)
+}
 
 type Source struct {
 	Node string `json:"node"`
@@ -45,14 +62,16 @@ type Store struct {
 	mu       sync.Mutex
 	entries  []entry // newest first, including pins
 	maxClips int
+	maxBytes int64
+	bytes    int64
 	ttl      time.Duration
 	now      func() time.Time
 	lastID   int64
 	suffix   string
 }
 
-func NewStore(maxClips int, ttl time.Duration) *Store {
-	return &Store{maxClips: maxClips, ttl: ttl, now: time.Now, suffix: rand.Text()}
+func NewStore(maxClips int, ttl time.Duration, maxBytes int64) *Store {
+	return &Store{maxClips: maxClips, maxBytes: maxBytes, ttl: ttl, now: time.Now, suffix: rand.Text()}
 }
 
 func snapshot(c Clip) Clip {
@@ -61,7 +80,7 @@ func snapshot(c Clip) Clip {
 }
 
 // Add returns the current clip, whether it changed, and the IDs it displaced.
-func (s *Store) Add(kind, mime string, data []byte, source Source) (Clip, bool, []string) {
+func (s *Store) Add(kind, mime string, data []byte, source Source) (Clip, bool, []string, error) {
 	hash := Hash(data)
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -76,8 +95,22 @@ func (s *Store) Add(kind, mime string, data []byte, source Source) (Clip, bool, 
 			current.Source = source
 			current.Delivered = []string{}
 		}
-		return snapshot(*current), changed, removed
+		return snapshot(*current), changed, removed, nil
 	}
+
+	// Find the oldest unpinned clips needed to make room before evicting any.
+	available := s.maxBytes - s.bytes
+	at := len(s.entries)
+	for at > 0 && available < int64(len(data)) {
+		at--
+		if c := s.entries[at].clip; !c.Pinned {
+			available += int64(c.Size)
+		}
+	}
+	if available < int64(len(data)) {
+		return Clip{}, false, removed, ErrCapacity
+	}
+	s.removeFrom(at, &removed, func(c Clip) bool { return !c.Pinned })
 
 	// A logical timestamp keeps IDs sortable if two inserts share a timestamp
 	// or the wall clock steps backwards.
@@ -93,7 +126,8 @@ func (s *Store) Add(kind, mime string, data []byte, source Source) (Clip, bool, 
 		blob = slices.Clone(data)
 	}
 	s.entries = slices.Insert(s.entries, 0, entry{clip: c, blob: blob})
-	return snapshot(c), true, append(removed, s.trim(now)...)
+	s.bytes += int64(c.Size)
+	return snapshot(c), true, append(removed, s.trim(now)...), nil
 }
 
 func (s *Store) List(limit int) []Clip {
@@ -124,16 +158,27 @@ func (s *Store) Blob(id string) ([]byte, string, bool) {
 	return item.blob, item.clip.MIME, true
 }
 
-func (s *Store) Pin(id string, pinned bool) (Clip, bool, []string) {
+func (s *Store) Pin(id string, pinned bool) (Clip, []string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	at := s.find(id)
 	if at < 0 {
-		return Clip{}, false, nil
+		return Clip{}, nil, ErrNotFound
+	}
+	if pinned && !s.entries[at].clip.Pinned {
+		count := 0
+		for _, item := range s.entries {
+			if item.clip.Pinned {
+				count++
+			}
+			if count == MaxPinned {
+				return Clip{}, nil, ErrPinLimit
+			}
+		}
 	}
 	s.entries[at].clip.Pinned = pinned
 	c := snapshot(s.entries[at].clip)
-	return c, true, s.trim(s.now())
+	return c, s.trim(s.now()), nil
 }
 
 func (s *Store) Ack(id, node string) (Clip, bool, bool) {
@@ -158,6 +203,7 @@ func (s *Store) Delete(id string) bool {
 	if at < 0 {
 		return false
 	}
+	s.bytes -= int64(s.entries[at].clip.Size)
 	s.entries = slices.Delete(s.entries, at, at+1)
 	return true
 }
@@ -182,8 +228,7 @@ func (s *Store) live(c Clip, now time.Time) bool {
 func (s *Store) trim(now time.Time) []string {
 	var removed []string
 	unpinned := 0
-	s.entries = slices.DeleteFunc(s.entries, func(item entry) bool {
-		c := item.clip
+	s.removeFrom(0, &removed, func(c Clip) bool {
 		if c.Pinned {
 			return false
 		}
@@ -191,8 +236,19 @@ func (s *Store) trim(now time.Time) []string {
 			unpinned++
 			return false
 		}
-		removed = append(removed, c.ID)
 		return true
 	})
 	return removed
+}
+
+func (s *Store) removeFrom(at int, removed *[]string, matches func(Clip) bool) {
+	kept := slices.DeleteFunc(s.entries[at:], func(item entry) bool {
+		if !matches(item.clip) {
+			return false
+		}
+		s.bytes -= int64(item.clip.Size)
+		*removed = append(*removed, item.clip.ID)
+		return true
+	})
+	s.entries = s.entries[:at+len(kept)]
 }

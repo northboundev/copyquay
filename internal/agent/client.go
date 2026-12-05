@@ -5,9 +5,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"strings"
@@ -125,16 +127,25 @@ func (c *Client) latestText(ctx context.Context) (clip.Clip, error) {
 		return clip.Clip{}, errors.New("hub did not return a clip list")
 	}
 	for decoder.More() {
-		var item clip.Clip
-		if err := decoder.Decode(&item); err != nil {
+		var raw json.RawMessage
+		if err := decoder.Decode(&raw); err != nil {
 			return clip.Clip{}, err
 		}
-		if item.Kind == "text" {
+		if item, ok := decodeClip(raw); ok && item.Kind == "text" {
 			return item, nil
 		}
 	}
 	_, err = decoder.Token()
 	return clip.Clip{}, err
+}
+
+func decodeClip(raw []byte) (clip.Clip, bool) {
+	var item clip.Clip
+	if err := jsonv2.Unmarshal(raw, &item); err != nil {
+		log.Print("Received an invalid clipboard item. Skipping it.")
+		return clip.Clip{}, false
+	}
+	return item, true
 }
 
 type update struct {
@@ -190,11 +201,7 @@ func (c *Client) subscribe(ctx context.Context, updates chan<- update) (ready bo
 			data = strings.TrimSpace(strings.TrimPrefix(line, "data:"))
 		case line == "":
 			if event == "clip" {
-				var item clip.Clip
-				if err := json.Unmarshal([]byte(data), &item); err != nil {
-					return true, err
-				}
-				if !deliver(item) {
+				if item, ok := decodeClip([]byte(data)); ok && !deliver(item) {
 					return true, streamCtx.Err()
 				}
 			}

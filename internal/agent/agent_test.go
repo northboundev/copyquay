@@ -64,6 +64,24 @@ func TestAgentDoesNotOverwriteNewerLocalClipboard(t *testing.T) {
 	}
 }
 
+func TestAgentSkipsInvalidRemoteText(t *testing.T) {
+	cb := &fakeClipboard{text: "initial"}
+	state := syncState{clipboard: cb}
+	now := time.Now()
+	for _, text := range []string{"synthetic\x00text", "synthetic\xfftext"} {
+		u := update{node: "local", clip: sample("1", text, "other", now)}
+		if applied, err := state.apply(u, now); err != nil || applied {
+			t.Fatalf("invalid text was not skipped: applied=%v, err=%v", applied, err)
+		}
+	}
+	if current, _ := cb.Read(); current != "initial" {
+		t.Fatal("invalid text overwrote the clipboard")
+	}
+	if _, ok := decodeClip([]byte("{\"kind\":\"text\",\"text\":\"\xff\"}")); ok {
+		t.Fatal("invalid UTF-8 was accepted from the hub")
+	}
+}
+
 func TestAgentSyncDoesNotEchoAppliedClip(t *testing.T) {
 	cb := &fakeClipboard{text: "initial"}
 	stream := make(chan clip.Clip, 2)

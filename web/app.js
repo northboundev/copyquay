@@ -19,7 +19,10 @@ const dark = matchMedia('(prefers-color-scheme: dark)');
 const ns = 'http://www.w3.org/2000/svg';
 const number = new Intl.NumberFormat(language, { maximumFractionDigits: 1 });
 const relative = new Intl.RelativeTimeFormat(language, { numeric: 'auto', style: 'short' });
-const statusMessages = { 400: t.badInput, 403: t.forbidden, 404: t.missing, 413: t.tooLarge, 415: t.badInput, 429: t.rateLimit };
+const statusMessages = {
+  400: t.badInput, 403: t.forbidden, 404: t.missing, 409: t.pinLimit,
+  413: t.tooLarge, 415: t.badInput, 429: t.rateLimit, 507: t.storageFull,
+};
 const COPIED_FOR = 1600;
 
 let clips = [];
@@ -106,7 +109,13 @@ async function api(path, options) {
   } catch {
     throw new Error(t.unreachable);
   }
-  if (!response.ok) throw new Error(statusMessages[response.status] || t.requestFailed);
+  if (!response.ok) {
+    if (response.status === 400) {
+      const body = await response.json().catch(() => null);
+      if (body?.code === 'imageDimensions') throw new Error(t.imageDimensions);
+    }
+    throw new Error(statusMessages[response.status] || t.requestFailed);
+  }
   return response;
 }
 

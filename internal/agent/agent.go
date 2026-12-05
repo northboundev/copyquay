@@ -74,6 +74,10 @@ func (s *syncState) apply(u update, now time.Time) (bool, error) {
 		(item.CreatedAt.Equal(s.latestRemoteTime) && item.ID <= s.latestRemoteID) {
 		return false, nil
 	}
+	if !clip.ValidText(item.Text) {
+		log.Print("Received invalid clipboard text. Skipping it.")
+		return false, nil
+	}
 	if err := s.observe(now); err != nil {
 		return false, err
 	}
