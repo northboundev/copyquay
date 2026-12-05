@@ -4,6 +4,7 @@ const byId = id => document.getElementById(id);
 const all = selector => document.querySelectorAll(selector);
 const hero = byId('hero');
 const history = byId('history');
+const detail = byId('detail');
 const main = document.querySelector('main');
 const search = byId('search');
 const searchToggle = byId('search-toggle');
@@ -15,6 +16,7 @@ const pasteImage = byId('paste-image');
 const clipSheet = byId('clip-sheet');
 const devicesSheet = byId('devices-sheet');
 const narrow = matchMedia('(max-width: 899px)');
+const wide = matchMedia('(min-width: 1100px)');
 const dark = matchMedia('(prefers-color-scheme: dark)');
 const ns = 'http://www.w3.org/2000/svg';
 const number = new Intl.NumberFormat(language, { maximumFractionDigits: 1 });
@@ -33,6 +35,9 @@ let loaded = false;
 let offline = false;
 let heroID;
 let heroBody;
+let selectedID;
+let followLatest = true;
+let previousItems = [];
 let copied = { id: undefined, until: 0 };
 let stagedImage;
 let sending = false;
@@ -150,6 +155,16 @@ function describe(item) {
   return item.kind === 'image' ? `${t.image} · ${item.mime.split('/')[1].toUpperCase()} · ${formatSize(item.size)}` : item.text;
 }
 
+function openLink(item, classes) {
+  const open = element('a', classes);
+  open.href = item.text.trim();
+  open.target = '_blank';
+  open.rel = 'noopener noreferrer';
+  open.dataset.control = item.id + ':open';
+  open.append(icon('open'), element('span', '', t.open));
+  return open;
+}
+
 function deviceIcon(os = '') {
   return /ios|ipados|android/i.test(os) ? 'phone' : 'laptop';
 }
@@ -234,15 +249,7 @@ function showHero(item, query) {
   const copyButton = button('copy', t.copy, 'button primary', { text: true, control: item.id + ':copy', onClick: el => copy(item, el) });
   showCopied(copyButton, justCopied(item), t.copy);
   foot.append(copyButton);
-  if (isLink(item)) {
-    const open = element('a', 'button secondary keep');
-    open.href = item.text.trim();
-    open.target = '_blank';
-    open.rel = 'noopener noreferrer';
-    open.dataset.control = item.id + ':open';
-    open.append(icon('open'), element('span', '', t.open));
-    foot.append(open);
-  }
+  if (isLink(item)) foot.append(openLink(item, 'button secondary keep'));
   foot.append(button('pin', item.pinned ? t.unpin : t.pin, 'button secondary', {
     text: true, control: item.id + ':pin', onClick: el => mutate(item, '/pin', item.pinned ? 'DELETE' : 'POST', el),
   }));
@@ -270,6 +277,105 @@ function showCopied(el, done, label) {
   if (use) use.setAttribute('href', '/icons/ui.svg#' + (done ? 'check' : 'copy'));
 }
 
+/* Selected clip */
+
+function detailContent(item) {
+  const content = element('div', 'detail-content');
+  content.dataset.clip = item.id;
+  const body = element('div', 'detail-body');
+  if (item.kind === 'image') {
+    body.classList.add('detail-image');
+    const image = element('img');
+    image.alt = describe(item);
+    image.addEventListener('load', () => {
+      const size = content.querySelector('.detail-size');
+      size.textContent = detailSize(item, image);
+      size.title = size.textContent;
+    }, { once: true });
+    image.src = itemURL(item, '/blob');
+    body.append(image);
+  } else {
+    const text = element('p', '', isLink(item) ? item.text.trim() : item.text);
+    body.tabIndex = 0;
+    body.setAttribute('role', 'group');
+    body.setAttribute('aria-label', t.clipDetail);
+    body.dataset.control = item.id + ':body';
+    body.append(text);
+  }
+  const delivery = element('section', 'detail-delivery');
+  delivery.setAttribute('aria-label', t.delivery);
+  content.append(element('header', 'detail-source'), body, element('div', 'detail-actions'), delivery);
+  return content;
+}
+
+function detailSize(item, image) {
+  if (item.kind === 'image') {
+    const size = formatSize(item.size);
+    return image?.naturalWidth ? `${number.format(image.naturalWidth)} × ${number.format(image.naturalHeight)} px · ${size}` : size;
+  }
+  let length = 0;
+  for (const character of item.text) length++;
+  return t.characters(number.format(length), length);
+}
+
+function showDelivery(item) {
+  const delivery = detail.querySelector('.detail-delivery');
+  const source = item.source.node;
+  const recipients = devices.filter(device => device.name !== source);
+  const list = element('ul');
+  for (const device of recipients) {
+    const delivered = item.delivered.includes(device.name);
+    const row = element('li', delivered ? 'is-delivered' : '');
+    const mark = element('span', 'recipient-mark');
+    mark.append(delivered ? icon('check') : element('span', 'dot' + (device.online ? ' online' : '')));
+    row.append(mark, element('span', 'recipient', device.isSelf ? t.you : device.name),
+      element('span', 'recipient-status', delivered ? t.copied : device.online ? t.pending : t.offlineDevice));
+    list.append(row);
+  }
+  const title = element('h2', 'detail-delivery-title', isMine(item) ? t.fromHere : t.deliveryTitle);
+  delivery.replaceChildren(title, list);
+  delivery.hidden = !recipients.length && !isMine(item);
+}
+
+function showDetail(item, query) {
+  detail.setAttribute('aria-busy', String(!loaded));
+  if (!item) {
+    const empty = element('div', 'detail-empty');
+    empty.append(heroMessage(item, query));
+    detail.replaceChildren(empty);
+    return;
+  }
+  if (detail.firstElementChild?.dataset.clip !== item.id) {
+    detail.replaceChildren(detailContent(item));
+    detail.scrollTop = 0;
+  }
+  const time = timeLabel(item);
+  time.title = new Date(item.createdAt).toLocaleString(language);
+  const name = element('span', 'name', isMine(item) ? t.you : item.source.node);
+  name.title = name.textContent;
+  const size = element('span', 'detail-size', detailSize(item, detail.querySelector('img')));
+  size.title = size.textContent;
+  detail.querySelector('.detail-source').replaceChildren(icon(deviceIcon(item.source.os)), name, time, size);
+
+  const copyButton = button('copy', t.copy, 'button primary detail-copy', {
+    text: true, control: item.id + ':detail-copy', onClick: el => copy(item, el),
+  });
+  const key = element('kbd', '', '↵');
+  key.setAttribute('aria-hidden', 'true');
+  copyButton.setAttribute('aria-keyshortcuts', 'Enter');
+  copyButton.append(key);
+  showCopied(copyButton, justCopied(item), t.copy);
+  const pin = button('pin', item.pinned ? t.unpin : t.pin, 'button secondary detail-pin', {
+    text: true, control: item.id + ':detail-pin', onClick: el => mutate(item, '/pin', item.pinned ? 'DELETE' : 'POST', el),
+  });
+  const remove = button('delete', t.delete, 'button secondary detail-delete', {
+    text: true, control: item.id + ':detail-delete', onClick: el => mutate(item, '', 'DELETE', el),
+  });
+  const links = isLink(item) ? [openLink(item, 'button secondary detail-open')] : [];
+  detail.querySelector('.detail-actions').replaceChildren(copyButton, ...links, pin, remove);
+  showDelivery(item);
+}
+
 /* History */
 
 function kindBox(item) {
@@ -294,17 +400,26 @@ function row(item) {
   const label = describe(item);
   const copyArea = element('button', 'row-main');
   copyArea.type = 'button';
-  copyArea.dataset.control = item.id + ':copy';
-  copyArea.setAttribute('aria-label', t.copyItem(label.slice(0, 120)));
+  copyArea.dataset.control = item.id + (wide.matches ? ':select' : ':copy');
+  copyArea.setAttribute('aria-label', wide.matches ? label.trim().slice(0, 120) || t.clipDetail : t.copyItem(label.slice(0, 120)));
   const text = element('span', 'row-text');
   const meta = element('span', 'row-meta');
   meta.append(icon(deviceIcon(item.source.os)), element('span', '', isMine(item) ? t.you : item.source.node), '·', timeLabel(item));
   if (item.pinned) meta.append(icon('pin'));
   text.append(element('span', 'row-label', label), meta);
   copyArea.append(kindBox(item), text);
-  copyArea.addEventListener('click', () => copy(item, copyArea));
-
   const actions = element('div', 'row-actions');
+  if (wide.matches) {
+    copyArea.setAttribute('aria-pressed', String(item.id === selectedID));
+    copyArea.addEventListener('click', () => selectRow(item, copyArea));
+    const copyAction = button('copy', t.copy, 'icon-button', { control: item.id + ':row-copy', onClick: el => copy(item, el) });
+    showCopied(copyAction, justCopied(item), t.copy);
+    nameButton(copyAction, justCopied(item) ? t.copied : t.copy);
+    copyArea.addEventListener('dblclick', () => copy(item, copyAction));
+    actions.append(copyAction);
+  } else {
+    copyArea.addEventListener('click', () => copy(item, copyArea));
+  }
   actions.append(
     button('pin', item.pinned ? t.unpin : t.pin, 'icon-button', {
       control: item.id + ':pin', onClick: el => mutate(item, '/pin', item.pinned ? 'DELETE' : 'POST', el),
@@ -324,19 +439,66 @@ function currentItems() {
   return { items, query };
 }
 
-function render() {
+function reconcileSelection(items, incoming) {
+  if (!selectedID) return items[0];
+  const selected = items.find(item => item.id === selectedID);
+  if (selected) {
+    const newFirst = incoming && !previousItems.some(item => item.id === items[0].id);
+    return followLatest && newFirst ? items[0] : selected;
+  }
+
+  // When the clip disappears from history, prefer its next surviving neighbour.
+  if (!clips.some(item => item.id === selectedID)) {
+    const index = previousItems.findIndex(item => item.id === selectedID);
+    if (index >= 0) {
+      const visible = new Map(items.map(item => [item.id, item]));
+      const neighbours = [...previousItems.slice(index + 1), ...previousItems.slice(0, index).reverse()];
+      return neighbours.map(item => visible.get(item.id)).find(Boolean) || items[0];
+    }
+  }
+  return items[0];
+}
+
+function findControl(id) {
+  return document.querySelector('[data-control="' + CSS.escape(id) + '"]');
+}
+
+function selectRow(item, control) {
+  followLatest = item.id === clips[0]?.id;
+  control.scrollIntoView({ block: 'nearest' });
+  if (item.id === selectedID) return;
+  history.querySelector('[aria-pressed="true"]')?.setAttribute('aria-pressed', 'false');
+  selectedID = item.id;
+  control.setAttribute('aria-pressed', 'true');
+  showDetail(item);
+}
+
+function render({ incoming = false } = {}) {
   const focus = document.activeElement?.dataset.control;
   for (const el of all('[data-view]')) el.setAttribute('aria-pressed', String(el.dataset.view === view));
   for (const el of all('[data-count="all"]')) el.textContent = loaded ? clips.length : '';
   for (const el of all('[data-count="pinned"]')) el.textContent = loaded ? clips.filter(item => item.pinned).length : '';
   byId('view-title').textContent = view === 'all' ? t.history : t.pinned;
   const { items, query } = currentItems();
-  showHero(items[0], query);
-  history.replaceChildren(...items.slice(1).map(row));
+  hero.hidden = wide.matches;
+  detail.hidden = !wide.matches;
+  if (wide.matches) {
+    const item = reconcileSelection(items, incoming);
+    const changed = selectedID !== item?.id;
+    selectedID = item?.id;
+    previousItems = items;
+    showDetail(item, query);
+    history.replaceChildren(...items.map(row));
+    if (changed && item) findControl(item.id + ':select').scrollIntoView({ block: 'nearest' });
+  } else {
+    showHero(items[0], query);
+    history.replaceChildren(...items.slice(1).map(row));
+  }
   if (focus) {
-    const control = document.querySelector('[data-control="' + CSS.escape(focus) + '"]');
+    const control = findControl(focus);
     // If the focused control is gone (deleted clip), keep keyboard users near it.
-    (control || (narrow.matches ? hero : search)).focus({ preventScroll: true });
+    const selected = wide.matches && selectedID ? findControl(selectedID + ':select') : null;
+    (control || selected || (narrow.matches ? hero : search)).focus({ preventScroll: true });
   }
 }
 
@@ -387,13 +549,17 @@ function coalesce(task) {
 
 const refreshClips = coalesce(async () => {
   const response = await api('/api/clips?limit=2147483647');
-  clips = await response.json();
+  const next = await response.json();
+  const incoming = next.length > 0 && !clips.some(item => item.id === next[0].id);
+  clips = next;
   loaded = true;
-  render();
+  render({ incoming });
 });
 const refreshDevices = coalesce(async () => {
   devices = await (await api('/api/devices')).json();
   renderDevices();
+  const item = wide.matches && previousItems.find(item => item.id === selectedID);
+  if (item) showDelivery(item);
 });
 const refreshIdentity = coalesce(async () => {
   me = await (await api('/api/me')).json();
@@ -426,9 +592,20 @@ async function pngBlob(item) {
   }
 }
 
-async function copy(item, control) {
-  if (control.disabled) return;
+function lockControl(control) {
+  if (control.disabled || control.getAttribute('aria-disabled') === 'true') return;
+  // Keep the focused desktop action available for focus restoration after refresh.
+  if (wide.matches && control.isConnected) {
+    control.setAttribute('aria-disabled', 'true');
+    return () => control.removeAttribute('aria-disabled');
+  }
   control.disabled = true;
+  return () => { control.disabled = false; };
+}
+
+async function copy(item, control) {
+  const unlock = lockControl(control);
+  if (!unlock) return;
   try {
     if (item.kind === 'image') {
       if (!window.ClipboardItem || !navigator.clipboard?.write) throw new Error();
@@ -439,10 +616,10 @@ async function copy(item, control) {
     }
   } catch {
     report(new Error(item.kind === 'image' ? t.imageCopyFailed : t.copyFailed));
-    control.disabled = false;
     return;
+  } finally {
+    unlock();
   }
-  control.disabled = false;
   copied = { id: item.id, until: Date.now() + COPIED_FOR };
   navigator.vibrate?.(10);
   announce(t.copied);
@@ -457,7 +634,8 @@ async function copy(item, control) {
 }
 
 async function mutate(item, suffix, method, control) {
-  if (control) control.disabled = true;
+  const unlock = control && lockControl(control);
+  if (control && !unlock) return;
   try {
     await api(itemURL(item, suffix), { method });
     if (!suffix) notify('toast', t.removed);
@@ -465,7 +643,7 @@ async function mutate(item, suffix, method, control) {
   } catch (error) {
     report(error);
   } finally {
-    if (control) control.disabled = false;
+    unlock?.();
   }
 }
 
@@ -603,7 +781,8 @@ narrow.addEventListener('change', () => {
   if (search.value) main.classList.add('searching');
   render();
 });
-search.addEventListener('input', render);
+wide.addEventListener('change', () => render({ incoming: wide.matches }));
+search.addEventListener('input', () => render());
 search.addEventListener('keydown', event => {
   if (event.key === 'Escape') {
     closeSearch();
@@ -626,10 +805,28 @@ for (const el of all('[data-view]')) {
   });
 }
 document.addEventListener('keydown', event => {
-  if (!document.querySelector('dialog[open]') && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+  if (document.querySelector('dialog[open]')) return;
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
     event.preventDefault();
     openSearch();
     search.select();
+    return;
+  }
+  if (!wide.matches || event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.altKey ||
+      event.target.closest('input, textarea, select, [contenteditable]')) return;
+  const index = previousItems.findIndex(item => item.id === selectedID);
+  if (index < 0) return;
+  if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+    event.preventDefault();
+    const next = index + (event.key === 'ArrowUp' ? -1 : 1);
+    const item = previousItems[Math.max(0, Math.min(next, previousItems.length - 1))];
+    const control = findControl(item.id + ':select');
+    control.focus({ preventScroll: true });
+    selectRow(item, control);
+  }
+  if (event.key === 'Enter' && !event.target.closest('a, button:not(.row-main)')) {
+    event.preventDefault();
+    void copy(previousItems[index], detail.querySelector('.detail-copy'));
   }
 });
 

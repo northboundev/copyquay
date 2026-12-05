@@ -357,3 +357,76 @@ body.dragging .hero { border-color: var(--accent); border-style: dashed; }
 @media (min-width: 640px) and (max-width: 899px) {
   .dock { padding-inline: calc((100% - 608px) / 2); }
 }
+
+/* Desktop list and detail */
+@media (min-width: 1100px) {
+  .app { height: 100dvh; }
+  #announce { position: fixed; inset-block-start: 0; }
+  .content { min-height: 0; }
+  .content > main {
+    flex: 1; min-height: 0; max-width: none; padding: 0;
+    display: grid; grid-template-columns: clamp(360px, 40%, 520px) minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  .toolbar {
+    grid-area: 1 / 1; display: grid; grid-template-columns: minmax(0, 1fr) auto;
+    gap: 12px; margin: 0; padding: 24px 20px 12px;
+  }
+  .toolbar .search { grid-area: 2 / 1 / auto / -1; }
+  .history {
+    grid-area: 2 / 1; display: block; min-width: 0; margin: 0; padding: 4px 12px 20px;
+    overflow: auto; overscroll-behavior: contain;
+  }
+  .row-main[aria-pressed='true'] { background: var(--raised); box-shadow: inset 2px 0 var(--accent); }
+  .row-main[aria-pressed='true'] .kind { background: var(--press); }
+  .row:has([aria-pressed='true'])::before, .row:has([aria-pressed='true']) + .row::before { opacity: 0; }
+  .row-actions { padding-left: 0; }
+  .row:hover .row-actions, .row:focus-within .row-actions { background: var(--raised); }
+
+  .detail {
+    grid-area: 1 / 2 / -1; min-width: 0; overflow: auto; overscroll-behavior: contain;
+    padding: 24px 24px 20px; border-left: 1px solid var(--line); container-type: inline-size;
+  }
+  .detail-empty { display: grid; place-items: center; min-height: 100%; text-align: center; overflow-wrap: anywhere; }
+  .detail-content {
+    height: 100%; display: flex; flex-direction: column;
+    gap: 16px; animation: detail-in 120ms var(--ease) both;
+  }
+  @keyframes detail-in { from { opacity: 0; } }
+  .detail-content > * { flex: none; }
+  .detail-content > .detail-body { flex: 0 1 auto; min-height: 120px; }
+  .detail-source { min-height: 36px; display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--muted); font-size: 13px; }
+  .detail-source .name, .detail-size { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .detail-source .name { color: var(--text); }
+  .detail-source .when { white-space: nowrap; }
+  .detail-size { margin-inline-start: auto; padding-inline-start: 4px; flex-shrink: 0; max-width: 52%; }
+  .detail-body {
+    min-width: 0; overflow: auto; overscroll-behavior: contain; padding: 20px;
+    border: 1px solid var(--line); border-radius: 14px; background: var(--card);
+    font-size: 16px; white-space: pre-wrap; overflow-wrap: anywhere;
+  }
+  .detail-image { display: grid; place-items: center; overflow: hidden; }
+  .detail-image img { display: block; width: 100%; height: 100%; min-height: 0; object-fit: contain; }
+  body.dragging .detail-body { border-color: var(--accent); border-style: dashed; }
+  .detail-actions { display: grid; grid-template-columns: max-content max-content; gap: 8px; justify-items: start; }
+  .detail-pin, .detail-delete { grid-row: 2; }
+  .detail-copy { min-width: 124px; }
+  .detail-copy kbd { color: inherit; border-color: currentColor; }
+  .detail-delete:hover { color: var(--error); }
+
+  .detail-delivery { padding-top: 16px; border-top: 1px solid var(--line); }
+  .detail-delivery-title { margin-bottom: 8px; color: var(--muted); font-size: 13px; font-weight: 400; }
+  .detail-delivery ul { display: grid; max-width: 420px; }
+  .detail-delivery li { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; align-items: center; gap: 10px; min-height: 32px; }
+  .recipient { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .recipient-mark { display: grid; place-items: center; }
+  .recipient-mark .icon { width: 16px; height: 16px; color: var(--online); }
+  .recipient-mark .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--muted); opacity: .5; }
+  .recipient-mark .dot.online { opacity: 1; }
+  .recipient-status { color: var(--muted); font-size: 13px; white-space: nowrap; }
+  .is-delivered .recipient-status { color: var(--text); }
+}
+
+@container (min-width: 540px) {
+  .detail-actions { display: flex; align-items: center; }
+}
