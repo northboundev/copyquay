@@ -1,6 +1,6 @@
 # Copyquay
 
-Copyquay syncs your clipboard across devices on your Tailscale tailnet. The desktop agent syncs text automatically on macOS, Windows, and Linux. The installable web app sends and copies text, links, and images on Android, iOS, and desktop browsers.
+Copyquay syncs your clipboard across devices on your Tailscale tailnet. The desktop agent syncs text automatically on macOS, Windows, and Linux. The installable web app sends and copies text, links and images on Android, iOS and desktop browsers.
 
 Copyquay works with Tailscale and is independent of Tailscale Inc.
 
@@ -10,61 +10,20 @@ The hub joins your tailnet as its own node and accepts HTTPS connections through
 
 Anyone who can reach the hub under your tailnet policy and passes its optional allowlist can read and modify the shared history. The hub keeps that history in memory, including pinned clips, and loses it on restart. Tailscale node state is stored on disk. The clipboard payload is available in plaintext to the running hub.
 
-## Quick start
+## Install
 
-1. Enable MagicDNS and HTTPS certificates in your tailnet. Build the binary with Go 1.27.4 or newer. On Windows, use `copyquay.exe` as the output filename.
+The full step-by-step guide is in [docs/install.md](docs/install.md) ([en español](docs/install.es.md)). In short:
 
-   ```sh
-   CGO_ENABLED=0 go build -o copyquay ./cmd/copyquay
-   ```
+1. In the Tailscale admin console, turn on MagicDNS and HTTPS certificates.
+2. On an always-on machine, download `copyquay` from [Releases](https://github.com/northboundev/Copyquay/releases/latest) and run `copyquay serve`. Approve the login link it prints, and note the URL it shows, such as `https://copyquay.tail1234.ts.net`.
+3. On each computer, run `copyquay agent --hub <that URL>`.
+4. On each phone or tablet, open the URL with Tailscale connected and add it to the home screen.
 
-2. Start the hub on the machine that will keep the history.
+The hub keeps 50 unpinned clips for 24 hours by default (`--max-clips`, `--ttl`). Text is limited to 1 MiB and PNG, JPEG or WebP images to 10 MiB (`--max-image`).
 
-   ```sh
-   ./copyquay serve
-   ```
+To restrict access with a tailnet grant or the hub's `--allow` list, see [Restrict who can use it](docs/install.md#9-restrict-who-can-use-it).
 
-   On first run, open the printed Tailscale login URL and approve the node. Automated setup can supply `TS_AUTHKEY` through the environment. The hub prints its own HTTPS URL when ready. The default node name is `copyquay`. Use `--hostname` to change it and `--state-dir` to override the `copyquay` folder in the OS user configuration directory.
-
-3. On each desktop, connect to the same tailnet with the system Tailscale app and point the agent at the URL printed by the hub.
-
-   ```sh
-   ./copyquay agent --hub https://copyquay.example.ts.net
-   ```
-
-   On Linux, run the agent from your desktop session and install `xclip` or `xsel` for X11, or `wl-clipboard` for Wayland. Use `--send-only` or `--receive-only` to sync in one direction.
-
-4. On mobile, connect Tailscale and open the hub URL. In Chrome on Android, open the browser menu and select **Install app** or **Add to Home screen**. In Safari on iOS, use **Share → Add to Home Screen**. Use **Copy here** and **Send my clipboard** while the app is open. If the browser restricts clipboard reads, paste into the dialog. On Android browsers that support Web Share Target, you can share text, a link, or one supported image directly to the installed app. On iOS, open Copyquay and use the paste flow.
-
-The hub defaults to 50 unpinned clips and a 24-hour lifetime. Adjust these with `--max-clips` and `--ttl`. Text is limited to 1 MiB. PNG, JPEG, and WebP images are limited to 10 MiB by default, configurable in bytes with `--max-image`.
-
-## Limit access in your tailnet
-
-Grant only your intended users access to TCP 443 on the hub. Merge this example into your tailnet policy, replace the example login, and assign `tag:copyquay` to the hub. Grants are additive, so review existing rules that also match the hub. [Tailscale grants reference](https://tailscale.com/docs/reference/syntax/grants)
-
-```json
-{
-  "groups": {
-    "group:copyquay-users": ["user@example.test"]
-  },
-  "tagOwners": {
-    "tag:copyquay": ["autogroup:admin"]
-  },
-  "grants": [
-    {
-      "src": ["group:copyquay-users"],
-      "dst": ["tag:copyquay"],
-      "ip": ["tcp:443"]
-    }
-  ]
-}
-```
-
-Repeat `--allow` for any combination of short MagicDNS node names, device tags, and Tailscale user logins. A caller must match at least one entry when the list is set. With no entries, the tailnet policy determines which members can reach the hub.
-
-```sh
-./copyquay serve --allow laptop --allow tag:clipboard-client --allow user@example.test
-```
+Security details and how to report a vulnerability are in [SECURITY.md](SECURITY.md).
 
 ## How it compares
 
