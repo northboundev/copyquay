@@ -2,6 +2,20 @@
 
 Copyquay syncs your clipboard across devices on your Tailscale tailnet. The desktop agent syncs text automatically on macOS, Windows, and Linux. The installable web app sends and copies text, links and images on Android, iOS and desktop browsers.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/desktop-dark.png">
+  <img src="docs/images/desktop-light.png" alt="Copyquay in a desktop browser: the clipboard history on the left, the selected clip in full on the right, and which devices have already copied it.">
+</picture>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/phone-dark.png">
+    <img src="docs/images/phone-light.png" width="300" alt="Copyquay installed on a phone: the latest clip at the top, the history below, and buttons to send the clipboard or copy the latest clip.">
+  </picture>
+</p>
+
+<sub>Screenshots use example clips and device names.</sub>
+
 Copyquay works with Tailscale and is independent of Tailscale Inc.
 
 ## Privacy and access
